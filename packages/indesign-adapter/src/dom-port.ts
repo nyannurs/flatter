@@ -27,10 +27,9 @@ export const indesign = (): Any => require('indesign');
 export interface LocalNames {
   singleLineComposer: string;
   german: string;
-  none: string;
 }
-const NAME_KEYS: Record<keyof LocalNames, string> = { singleLineComposer: '$ID/HL Single', german: '$ID/de_DE_2006', none: '$ID/None' };
-const ENGLISH_NAMES: LocalNames = { singleLineComposer: 'Adobe Single-line Composer', german: 'German: 2006 Reform', none: 'None' };
+const NAME_KEYS: Record<keyof LocalNames, string> = { singleLineComposer: '$ID/HL Single', german: '$ID/de_DE_2006' };
+const ENGLISH_NAMES: LocalNames = { singleLineComposer: 'Adobe Single-line Composer', german: 'German: 2006 Reform' };
 let localNamesCache: LocalNames | undefined;
 
 export function localNames(): LocalNames {
@@ -51,6 +50,22 @@ export function localNames(): LocalNames {
   indesignNames.singleLineComposer = names.singleLineComposer;
   localNamesCache = names;
   return names;
+}
+
+/**
+ * The document's [None] swatch, found without its name (2026-11-30, GitHub issue #1): '$ID/None' is the key of dozens
+ * of "None" texts, and in a German InDesign its translation is not the swatch's name, so the teeth got an invalid colour
+ * ("Ungültiger Parameter"). [None] is the only swatch of the plain Swatch class (colours, tints, gradients and mixed inks
+ * have their own); it is normally the first.
+ */
+export function noneSwatch(doc: Any): Any {
+  try {
+    const found = asArray(doc.swatches.everyItem().getElements()).find((s: Any) => String(s.constructorName) === 'Swatch');
+    if (found) return found;
+  } catch {
+    /* fall through */
+  }
+  return doc.swatches.item(0);
 }
 
 export const CONTROL_LAYER = 'Flatter (Steuerung)';
@@ -639,7 +654,7 @@ export class DomPort implements Port {
         used.add(have);
         continue;
       }
-      none ??= this.doc.swatches.itemByName(localNames().none);
+      none ??= noneSwatch(this.doc);
       const rect = this.doc.pages.item(t.page).rectangles.add({ geometricBounds: t.bounds, strokeWeight: 0, strokeColor: none, fillColor: none, itemLayer: this.layer, nonprinting: true });
       // The text goes on the tooth's left side (a line ending at it), or its right side for right-aligned text.
       rect.textWrapPreferences.properties = { textWrapMode: id.TextWrapModes.BOUNDING_BOX_TEXT_WRAP, textWrapSide: t.textOnRight ? id.TextWrapSideOptions.RIGHT_SIDE : id.TextWrapSideOptions.LEFT_SIDE, textWrapOffset: [0, 0, 0, 0] };
@@ -771,7 +786,7 @@ export class DomPort implements Port {
     const cache = this.bandCache;
     const colors: Record<string, Any> = {};
     const colorOf = (k: BandSpec['kind']) => (colors[k] ??= this.bandColor(k));
-    const none = this.doc.swatches.itemByName(localNames().none);
+    const none = noneSwatch(this.doc);
     bands.forEach((b, i) => {
       const have = cache[i];
       if (have && have.page === b.page && have.kind === b.kind) {
