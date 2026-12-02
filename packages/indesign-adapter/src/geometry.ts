@@ -157,6 +157,9 @@ export interface BandSpec {
 const col = (s: LineSlot): { column?: number } => (s.column === undefined ? {} : { column: s.column });
 
 export function bandsFor(plan: Plan, slots: readonly (LineSlot | undefined)[], leading: number, alignment?: string): BandSpec[] {
+  // A paragraph without a single rag line (a one-line heading, lines that all end in forced breaks) has no rag to show:
+  // its strips sat at its own measure's edge and looked misplaced next to the body text (2026-12-02, user's layout).
+  if (plan.lines.every((l) => l.kind === 'last' || l.kind === 'forced')) return [];
   const { band, flatterzone } = plan.params;
   const out: BandSpec[] = [];
   const n = Math.min(plan.lines.length, slots.length);

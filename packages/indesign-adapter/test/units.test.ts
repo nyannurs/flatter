@@ -165,6 +165,11 @@ describe('bandsFor', () => {
     expect(bands[3]!.bounds[3]).toBeCloseTo(440 - 60);
   });
 
+  it('draws nothing for a paragraph without rag lines (a one-line heading)', () => {
+    const heading = { params: { band: 10, flatterzone: 30, measure: 200 }, lines: [{ available: 200, indent: 0, kind: 'last' }] } as unknown as Plan;
+    expect(bandsFor(heading, [slot(0, 100)], 12)).toEqual([]);
+  });
+
   it('uses each line\'s own start, so a first-line indent does not shift the measure', () => {
     // First line indented by 10: starts at 50 with 190 available; the measure still ends at 240.
     const bands = bandsFor(plan([190, 200]), [slot(0, 100, 50), slot(0, 112, 40)], 12);
