@@ -248,6 +248,10 @@ function measureKey(para: Any): string {
  * (the panel's Recompute does this, e.g. after changing formatting inside a paragraph).
  */
 const measureCache = new Map<string, number[]>();
+/** Ligature limit per font and size (NaN: the font sets none of the sample's ligatures). */
+const ligatureCache = new Map<string, number>();
+/** Common ligatures; a font sets at least one of them if it has standard ligatures. */
+const LIGATURE_SAMPLE = 'fi fl ff ffi ffl ft fb fh fj fk Th';
 export function clearMeasureCache(): void {
   measureCache.clear();
 }
@@ -481,7 +485,14 @@ export class DomPort implements Port {
         data.trackedAdvances = m.trackedAdvances;
       }
     }
-    for (const data of out) this.markerWidths(data);
+    for (const data of out) {
+      this.markerWidths(data);
+      // Only paragraphs whose ligatures change widths need the limit.
+      if (data.trackedAdvances?.some((w, i) => Math.abs(w - data.advances[i]!) > 0.001)) {
+        const limit = this.ligatureBreak(paras.item(data.index));
+        if (limit !== undefined) data.ligatureBreak = limit;
+      }
+    }
     this.paragraphsCache = out;
     return out;
   }
@@ -1319,6 +1330,64 @@ export class DomPort implements Port {
     if (story.overflows) throw tooLong();
     const tracked = read();
     for (const j of jobs) out.set(j.index, { advances: finish(plain, j), trackedAdvances: finish(tracked, j) });
+  }
+
+  /**
+   * The tracking (1/1000 em, to 0.1) from which InDesign breaks the ligatures of the paragraph's font up. InDesign 2027
+   * keeps them up to a limit that depends on the font (Minion Pro 18.5, Vavara 26) and never breaks them for negative
+   * tracking (2026-12-02). Found in the scratch frame by comparing the sample's width with ligatures on and off.
+   * Infinity when they hold up to 200; undefined when the font sets none of the sample's ligatures. The paragraph's
+   * first letter stands for its font.
+   */
+  ligatureBreak(para: Any): number | undefined {
+    const c = para.characters.item(0);
+    let key: string;
+    try {
+      key = `${c.appliedFont.name}|${c.fontStyle}|${c.pointSize}|${c.horizontalScale}|${String(c.capitalization)}`;
+    } catch {
+      return undefined;
+    }
+    let limit = ligatureCache.get(key);
+    if (limit === undefined) {
+      limit = this.findLigatureBreak(para);
+      ligatureCache.set(key, limit);
+    }
+    return Number.isNaN(limit) ? undefined : limit;
+  }
+
+  private findLigatureBreak(para: Any): number {
+    const frame = this.scratchFrame(para);
+    const story = frame.parentStory;
+    story.texts.item(0).contents = LIGATURE_SAMPLE;
+    frame.geometricBounds = [0, frame.geometricBounds[1], 100, Number(frame.geometricBounds[1]) + 2000];
+    const width = (t: number, ligatures: boolean): number => {
+      // A fresh reference each time: one taken before the contents changed may cover only the old text.
+      const all = story.texts.item(0);
+      all.tracking = t;
+      all.ligatures = ligatures;
+      const xs = asArray(story.characters.everyItem().horizontalOffset).map(Number);
+      const xe = asArray(story.characters.everyItem().endHorizontalOffset).map(Number);
+      return xe[xe.length - 1]! - xs[0]!;
+    };
+    const broken = (t: number): boolean => Math.abs(width(t, true) - width(t, false)) < 0.005;
+    if (broken(0)) return NaN;
+    if (!broken(200)) return Infinity;
+    // Whole steps first, then tenths: broken(hi) holds, broken(lo) does not.
+    let lo = 0;
+    let hi = 200;
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (broken(mid)) hi = mid;
+      else lo = mid;
+    }
+    let tenths = 10;
+    let low = 0;
+    while (tenths - low > 1) {
+      const mid = Math.floor((low + tenths) / 2);
+      if (broken(lo + mid / 10)) tenths = mid;
+      else low = mid;
+    }
+    return Math.round((lo + tenths / 10) * 10) / 10;
   }
 
   spaceWidth(para: Any): number {

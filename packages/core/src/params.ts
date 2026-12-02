@@ -95,6 +95,12 @@ export interface TrackingRules {
    * InDesign scales the whole tracked line (i54-glyph-scale), so a line's width is its tracked width × scale.
    */
   glyphScaleMax: number;
+  /**
+   * Tracking (1/1000 em) from which InDesign breaks this paragraph's ligatures apart (2026-12-02: Minion Pro 18.5,
+   * Vavara 26; never for negative tracking). Below it a tracked ligature keeps its width, so Box.trackedExtra only
+   * counts from here. Undefined: every non-zero tracking breaks them (ADR-014, measured at tracking 30).
+   */
+  ligatureBreak?: number;
 }
 
 /** Optional line-start rules (2026-12-02). Off, two lines starting with the same word still cost a little. */
@@ -321,6 +327,7 @@ export function resolveParams(settings: FlatterSettings, items: readonly Item[] 
     safety: settings.tracking?.safety ?? 0.1 * (settings.tracking?.emSize ?? 0),
     wordSpaceMax: settings.tracking?.wordSpaceMax ?? 0,
     glyphScaleMax: settings.tracking?.glyphScaleMax ?? 0,
+    ...(settings.tracking?.ligatureBreak !== undefined ? { ligatureBreak: settings.tracking.ligatureBreak } : {}),
   };
   const lineRules: LineRules = { ...DEFAULT_LINE_RULES, ...settings.lineRules };
   if (tracking.enabled && !(tracking.emSize > 0)) throw new RangeError('tracking.emSize (the font size in points) is required when tracking is enabled');

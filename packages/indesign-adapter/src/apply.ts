@@ -631,6 +631,7 @@ function solve(items: Item[], data: ParagraphData, settings: ApplySettings, star
             // Glyph scaling waits while a slider moves, like word spaces; a paragraph whose scale the designer varied
             // on purpose is never scaled (its letters would lose their own scale).
             ...(draft || data.mixedScale ? { glyphScaleMax: 0 } : {}),
+            ...(data.ligatureBreak !== undefined ? { ligatureBreak: data.ligatureBreak } : {}),
           },
         }
       : {}),

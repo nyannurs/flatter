@@ -16,6 +16,11 @@ export interface ParagraphData {
   advances: number[];
   /** Advances with ligatures broken up, as InDesign sets tracked text (same length; optional). */
   trackedAdvances?: number[];
+  /**
+   * Tracking (1/1000 em) from which InDesign breaks this paragraph's ligatures up: below it they stay whole, so a
+   * tracked line keeps the plain advances (Infinity: never; undefined: unknown, assume any tracking breaks them).
+   */
+  ligatureBreak?: number;
   /** InDesign language name, e.g. "German: 2006 Reform": the one most of the paragraph's letters carry. */
   language: string;
   /** Language runs (paragraph-relative), only when the paragraph uses more than one language. */

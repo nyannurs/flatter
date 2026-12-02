@@ -94,6 +94,15 @@ export function glyphFit(width: number, avail: number, wantGap: number, max: num
   return Math.max(-max, Math.floor(g * 100 + 1e-7) / 100) || 0;
 }
 
+/**
+ * Whether letter tracking t (1/1000 em) breaks the line's ligatures apart (TrackingRules.ligatureBreak). Without a
+ * measured limit every non-zero tracking does (ADR-014).
+ */
+export function ligaturesBreak(P: ResolvedParams, t: number): boolean {
+  const at = P.tracking.ligatureBreak;
+  return at === undefined ? t !== 0 : t !== 0 && t >= at - 1e-9;
+}
+
 /** Below this miss in points a line is not scaled: the change would not be visible. */
 const GLYPH_MIN_MISS = 0.05;
 
@@ -255,10 +264,33 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
     const squeeze = glyphMax / 100;
     // Tracked, the line also takes on the width of its broken-up ligatures.
     const ligExtra = trackUnit > 0 ? M.trackedExtra(g.start, g.end) : 0;
+    // Without a measured limit every tracking breaks ligatures (ADR-014); with one, only tracking from the limit up.
+    const legacyLig = P.tracking.ligatureBreak === undefined;
+    const lig = (t: number) => (ligaturesBreak(P, t) ? ligExtra : 0);
+    /**
+     * Letter tracking (up to T) and word-space tracking that move the line end from `gap` to `want`. Tracking past the
+     * ligature limit breaks ligatures (the line grows by ligExtra); a split that would just cross the limit stays below it.
+     */
+    const fitSplit = (from: number, want: number, T: number): { t: number; w: number } => {
+      const Wm = P.tracking.wordSpaceMax;
+      if (legacyLig) {
+        let { t, w } = splitAdjustment(from - ligExtra - want, trackUnit, T, spaceUnit, Wm);
+        if (t === 0) w = splitAdjustment(from - want, 0, 0, spaceUnit, Wm).w;
+        return { t, w };
+      }
+      let r = splitAdjustment(from - want, trackUnit, T, spaceUnit, Wm);
+      if (ligExtra > 0 && ligaturesBreak(P, r.t)) {
+        const broken = splitAdjustment(from - ligExtra - want, trackUnit, T, spaceUnit, Wm);
+        r = ligaturesBreak(P, broken.t) ? broken : splitAdjustment(from - want, trackUnit, Math.max(0, Math.min(T, P.tracking.ligatureBreak! - 0.01)), spaceUnit, Wm);
+      }
+      return r;
+    };
     let overfull = 0;
     // Too wide even with the most tracking. Tracking also breaks ligatures, which widens the line (ligExtra): a line
     // that only fits by tracking must fit with that too (2026-11-26: soft mode priced such lines as band misses).
-    const tooWide = (w: number) => w > avail + TOL && (w + (shrink > 0 ? ligExtra : 0) - shrink) * (1 - squeeze) > avail + TOL;
+    // Narrowing (negative tracking) keeps ligatures once their limit is known.
+    const shrinkLig = shrink > 0 && (legacyLig || ligaturesBreak(P, -P.tracking.max)) ? ligExtra : 0;
+    const tooWide = (w: number) => w > avail + TOL && (w + shrinkLig - shrink) * (1 - squeeze) > avail + TOL;
     if (tooWide(content) || tooWide(g.width)) {
       // Too wide. Soft mode may keep the shortest possible line when nothing fits.
       if (hard || i !== fromIdx) {
@@ -286,12 +318,11 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
         const inset = Math.min(1, Z * 0.1);
         const want = gap > hi ? hi - inset : lo + Math.min(Z / 2, Math.max(inset, P.tracking.safety));
         const T = trackUnit > 0 ? P.tracking.max : 0;
-        let { t, w } = splitAdjustment(gap - ligExtra - want, trackUnit, T, spaceUnit, P.tracking.wordSpaceMax);
-        if (t === 0) w = splitAdjustment(gap - want, 0, 0, spaceUnit, P.tracking.wordSpaceMax).w;
+        const { t, w } = fitSplit(gap, want, T);
         if (t !== 0 || w !== 0) {
           tracking = t;
           wordSpace = w;
-          gap = gap - (t !== 0 ? ligExtra : 0) - t * trackUnit - w * spaceUnit;
+          gap = gap - lig(t) - t * trackUnit - w * spaceUnit;
           dist = gap < lo ? lo - gap : gap > hi ? gap - hi : 0;
           if (overfull > 0 && gap >= -TOL) overfull = 0;
           pre = [
@@ -336,9 +367,8 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
         // already is). Letter tracking also breaks up ligatures (ligExtra).
         const target = targetGap(P, role, g.start, scale);
         const T = trackUnit > 0 ? P.tracking.max : 0;
-        let { t, w } = splitAdjustment(gap - ligExtra - target, trackUnit, T, spaceUnit, P.tracking.wordSpaceMax);
-        if (t === 0) w = splitAdjustment(gap - target, 0, 0, spaceUnit, P.tracking.wordSpaceMax).w;
-        const after = (tt: number, ww: number) => gap - (tt !== 0 ? ligExtra : 0) - tt * trackUnit - ww * spaceUnit;
+        let { t, w } = fitSplit(gap, target, T);
+        const after = (tt: number, ww: number) => gap - lig(tt) - tt * trackUnit - ww * spaceUnit;
         const floorGap = Math.min(Math.max(gap, 0), P.tracking.safety);
         // Rounding guard: take back word space first, then letter tracking.
         if (after(t, w) < floorGap - TOL && w > 0) w = Math.max(0, Math.floor((w - (floorGap - after(t, w)) / spaceUnit) * 100) / 100) || 0;
@@ -361,6 +391,30 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
           glyph !== 0 ? W.glyphScale * (glyph / glyphMax) ** 2 : 0,
           overfull > 0 ? SOFT_COST.overfull * (1 + overfull) : 0,
         ];
+      } else if (dist > TOL && trackUnit > 0 && !legacyLig) {
+        // Tracking rescue with a known ligature limit: whole values below the limit keep the ligatures; from the limit
+        // on they break (the line grows by ligExtra). Values that keep them are tried first.
+        const range = (from: number, a: number, b: number): [number, number] => [
+          Math.max(a, Math.ceil((from - hi) / trackUnit - 1e-9)),
+          Math.min(b, Math.floor((from - lo) / trackUnit + 1e-9)),
+        ];
+        const pick = ([tMin, tMax]: [number, number]): number =>
+          tMin > tMax ? 0 : tMin > 0 ? tMin : tMax < 0 ? tMax : tMin <= 1 && 1 <= tMax ? 1 : tMin <= -1 && -1 <= tMax ? -1 : 0;
+        const limit = Math.ceil(P.tracking.ligatureBreak! - 1e-9);
+        const keepMax = ligExtra > 0 && Number.isFinite(limit) ? Math.min(P.tracking.max, limit - 1) : P.tracking.max;
+        let from = gap;
+        let pickT = pick(range(gap, -P.tracking.max, keepMax));
+        if (pickT === 0 && ligExtra > 0 && Number.isFinite(limit) && limit <= P.tracking.max) {
+          from = gap - ligExtra;
+          pickT = pick(range(from, Math.max(-P.tracking.max, limit), P.tracking.max));
+        }
+        if (pickT !== 0) {
+          tracking = pickT;
+          gap = from - tracking * trackUnit;
+          dist = 0;
+          overfull = 0;
+          pre = [W.trackingBase, W.trackingSlope * (tracking / Math.max(1, P.tracking.max)) ** 2];
+        }
       } else if (dist > TOL && trackUnit > 0) {
         // Tracking rescue: the smallest whole value that brings the line into its band.
         const gapT = gap - ligExtra;
@@ -634,7 +688,7 @@ function buildLines(M: ParagraphMetrics, P: ResolvedParams, specs: readonly Line
     const g0 = M.geometry(spec.a, spec.b);
     const trackWidth =
       (spec.tracking
-        ? (spec.tracking * P.tracking.emSize * M.trackedChars(g0.start, g0.end)) / 1000 + M.trackedExtra(g0.start, g0.end)
+        ? (spec.tracking * P.tracking.emSize * M.trackedChars(g0.start, g0.end)) / 1000 + (ligaturesBreak(P, spec.tracking) ? M.trackedExtra(g0.start, g0.end) : 0)
         : 0) + (spec.wordSpace ? (spec.wordSpace * P.tracking.emSize * M.glueCount(g0.start, g0.end)) / 1000 : 0);
     // Glyph scaling stretches the whole tracked line (i54-glyph-scale).
     const k = 1 + spec.glyph / 100;
@@ -650,7 +704,7 @@ function buildLines(M: ParagraphMetrics, P: ResolvedParams, specs: readonly Line
     // Room between this line's end and the next fragment, both with the line's tracking.
     const perChar = spec.tracking ? (spec.tracking * P.tracking.emSize) / 1000 : 0;
     const perSpace = spec.wordSpace ? (spec.wordSpace * P.tracking.emSize) / 1000 : 0;
-    const slack = M.nextInk(spec.a, spec.b, perChar, perSpace) * k - g.ink;
+    const slack = M.nextInk(spec.a, spec.b, perChar, perSpace, ligaturesBreak(P, spec.tracking)) * k - g.ink;
     // Tracked lines put the tooth halfway into that room (up to a quarter em): InDesign sets some tracked
     // lines up to about 1 pt wider than measured, and a tooth 0.15 pt past the line then pushed its last
     // word down (user's text, 2026-10-17). Untracked lines measure exactly and keep the small margin.

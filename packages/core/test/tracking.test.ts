@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildParagraph, solveParagraph, splitAdjustment, type FlatterSettings, type Item } from '../src/index.ts';
+import { buildParagraph, ligaturesBreak, resolveParams, solveParagraph, splitAdjustment, type FlatterSettings, type Item } from '../src/index.ts';
 import { every3, GERMAN_SAMPLE, mono, words } from './helpers.ts';
 
 // Measure 100, Flatterzone 30, band 5: long lines 95–100, short lines 65–70.
@@ -135,6 +135,31 @@ describe('precise Laufweite (ADR-013)', () => {
       // If the solver ignored the extra, these lines would miss by 0.2 pt per box (several points).
       expect(Math.abs(l.available - l.targetWidth - l.gap), l.text).toBeLessThan(0.05);
     }
+  });
+
+  it("keeps ligatures whole below the font's limit (TrackingRules.ligatureBreak)", () => {
+    const withLigatures = sample.map((it) => (it.type === 'box' ? { ...it, trackedExtra: 0.2 } : it));
+    const plain = solveParagraph(sample, precise(30, 20));
+    // A limit above the maximum: no tracked line breaks its ligatures, so the plan is the plain one.
+    const high = precise(30, 20);
+    const kept = solveParagraph(withLigatures, { ...high, tracking: { ...high.tracking!, ligatureBreak: 40 } });
+    expect(kept.lines.map((l) => [l.text, l.tracking, l.width])).toEqual(plain.lines.map((l) => [l.text, l.tracking, l.width]));
+    // A limit inside the range: lines below it keep the plain width, lines from it on gain the extra,
+    // and every line still lands on its edge.
+    const mid = precise(30, 20);
+    const split = solveParagraph(withLigatures, { ...mid, tracking: { ...mid.tracking!, ligatureBreak: 4 } });
+    const tracked = split.lines.filter((l) => l.kind === 'band' && l.tracking !== 0 && Math.abs(l.tracking) < 30 - 1e-9);
+    expect(tracked.length).toBeGreaterThan(0);
+    for (const l of tracked) expect(Math.abs(l.available - l.targetWidth - l.gap), l.text).toBeLessThan(0.05);
+  });
+
+  it('breaks ligatures only from the limit, and never for negative tracking', () => {
+    const at = (t: number, ligatureBreak?: number) =>
+      ligaturesBreak(resolveParams({ measure: 100, tracking: { enabled: true, max: 30, emSize: 10, ...(ligatureBreak !== undefined ? { ligatureBreak } : {}) } }), t);
+    // Unknown limit: any tracking breaks them (the old model).
+    expect([at(0), at(1), at(-1)]).toEqual([false, true, true]);
+    expect([at(0, 18.5), at(18.4, 18.5), at(18.5, 18.5), at(25, 18.5), at(-5, 18.5)]).toEqual([false, false, true, true, false]);
+    expect(at(200, Infinity)).toBe(false);
   });
 
   it('leaves the last line untracked and does not flood the report', () => {
