@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildParagraph, ligaturesBreak, resolveParams, solveParagraph, splitAdjustment, type FlatterSettings, type Item } from '../src/index.ts';
+import { buildParagraph, ligaturesBreak, resolveParams, shapeMultiplier, solveParagraph, splitAdjustment, type FlatterSettings, type Item } from '../src/index.ts';
 import { every3, GERMAN_SAMPLE, mono, words } from './helpers.ts';
 
 // Measure 100, Flatterzone 30, band 5: long lines 95–100, short lines 65–70.
@@ -160,6 +160,20 @@ describe('precise Laufweite (ADR-013)', () => {
     expect([at(0), at(1), at(-1)]).toEqual([false, true, true]);
     expect([at(0, 18.5), at(18.4, 18.5), at(18.5, 18.5), at(25, 18.5), at(-5, 18.5)]).toEqual([false, false, true, true, false]);
     expect(at(200, Infinity)).toBe(false);
+  });
+
+  it('prefers breaks whose lines can land on their edge (edge miss priced in ems)', () => {
+    const landed = (plan: ReturnType<typeof solveParagraph>) => plan.lines.filter((l) => l.kind === 'band' && Math.abs(l.available - l.targetWidth - l.gap) <= 0.1).length;
+    // Tracking up to 5 in a 20 pt band: unpriced, no line lands; priced, the search finds breaks where two do.
+    const priced = solveParagraph(sample, precise(5, 20));
+    const free = solveParagraph(sample, { ...precise(5, 20), weights: { edge: 0 } });
+    expect(landed(priced)).toBeGreaterThan(landed(free));
+  });
+
+  it('weighs the edge by Shape ↔ Sense: 16 at Shape, 1 in the middle, 1/16 at Sense', () => {
+    expect([shapeMultiplier(0), shapeMultiplier(0.5), shapeMultiplier(1)]).toEqual([16, 1, 1 / 16]);
+    const edge = (senseBalance: number) => resolveParams({ ...precise(3, 20), senseBalance }).weights.edge;
+    expect(edge(0)).toBe(16 * edge(0.5));
   });
 
   it('leaves the last line untracked and does not flood the report', () => {

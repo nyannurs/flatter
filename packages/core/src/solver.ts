@@ -106,6 +106,9 @@ export function ligaturesBreak(P: ResolvedParams, t: number): boolean {
 /** Below this miss in points a line is not scaled: the change would not be visible. */
 const GLYPH_MIN_MISS = 0.05;
 
+/** A precise line within this of its target counts as landed (points; rounding to 0.01 units). */
+const EDGE_TOL = 0.02;
+
 /** A line that starts with a dash (LineRules.dashStarts). */
 const DASH_START = /^[–—]/;
 
@@ -441,7 +444,10 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
         pre.push(SOFT_COST.band + SOFT_COST.bandSlope * (dist / band) ** 2);
       }
       const target = targetGap(P, role, g.start, scale);
-      pre.push((precise ? W.edge : W.centring) * ((gap - target) / band) ** 2);
+      // Precise: a line that cannot reach its edge costs by how far it stays off, in tenths of an em (1 pt at 11 pt
+      // costs about a B hyphen in German), so the search prefers breaks whose lines all land (2026-12-02: relative to
+      // the band, a 12 pt miss in a 19 pt band cost less than one hyphen).
+      pre.push(precise ? W.edge * (Math.max(0, Math.abs(gap - target) - EDGE_TOL) / (0.4 * P.tracking.emSize)) : W.centring * ((gap - target) / band) ** 2);
     }
 
     // Whatever the tracking did, a line that still ends past the measure is overfull: never in strict, the highest

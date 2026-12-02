@@ -270,6 +270,12 @@ export const DEFAULT_LAST_LINE: LastLineRules = {
 /** Cost of breaking an active line-start rule (LineRules). */
 export const LINE_RULE_COST = 300;
 
+/**
+ * A line starting with an en or em dash: a plain error, so it outweighs a few points of edge precision in precise mode
+ * (ADR-043; at 300 the edge cost won and dash starts came back, `i55-glyph-rules`).
+ */
+export const DASH_START_COST = 1000;
+
 /** Below this many characters per line a column counts as narrow. */
 export const NARROW_COLUMN_CHARS = 45;
 
@@ -361,10 +367,12 @@ export function resolveParams(settings: FlatterSettings, items: readonly Item[] 
     weights: {
       ...LANGUAGE_WEIGHTS[language],
       sense: LANGUAGE_WEIGHTS[language].sense * (settings.style === 'functional' ? 4 : 1) * senseMultiplier(settings.senseBalance ?? 0.5),
+      // Shape ↔ Sense also sets how much a precise line's miss of its edge weighs (2026-12-02).
+      edge: LANGUAGE_WEIGHTS[language].edge * shapeMultiplier(settings.senseBalance ?? 0.5),
       // Line-start rules: on, a repeated first word or a dash at the start costs about as much as a hyphen before the
       // last line; off, a repeated first word keeps its old small cost and a dash costs nothing.
       sameStart: lineRules.repeatedStarts ? LINE_RULE_COST : LANGUAGE_WEIGHTS[language].sameStart,
-      dashStart: lineRules.dashStarts ? LINE_RULE_COST : 0,
+      dashStart: lineRules.dashStarts ? DASH_START_COST : 0,
       ...settings.weights,
     },
     softBeam: settings.softBeam ?? 48,
@@ -376,6 +384,15 @@ export function resolveParams(settings: FlatterSettings, items: readonly Item[] 
 export function senseMultiplier(balance: number): number {
   const b = Math.min(1, Math.max(0, balance));
   return b <= 0.5 ? (b / 0.5) ** 2 : 16 ** ((b - 0.5) / 0.5);
+}
+
+/**
+ * Weight of the rag's precision for a Shape ↔ Sense balance, the mirror of senseMultiplier: 16 at Shape (0), 1 in the
+ * middle, 1/16 at Sense (1).
+ */
+export function shapeMultiplier(balance: number): number {
+  const b = Math.min(1, Math.max(0, balance));
+  return 16 ** ((0.5 - b) / 0.5);
 }
 
 export const opposite = (r: Role): Role => (r === 'long' ? 'short' : 'long');
