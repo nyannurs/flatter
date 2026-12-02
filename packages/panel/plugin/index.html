@@ -24,6 +24,9 @@
   .actions { display: flex; flex-direction: row; flex-wrap: wrap; margin-top: 12px; }
   .actions > * { margin: 0 6px 6px 0; }
   #estimate { text-align: right; margin: 0 0 4px; }
+  .preset-row { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; margin: 4px 0 2px; }
+  .preset-row sp-textfield { flex: 1 1 90px; margin: 0 6px 4px 0; }
+  .preset-row sp-action-button { margin: 0 4px 4px 0; }
   .quiet { display: flex; flex-direction: row; flex-wrap: wrap; }
   .quiet sp-action-button { margin: 0 4px 4px 0; }
   #progress { margin: 6px 0 4px; }
@@ -70,6 +73,20 @@
 
   <div id="settings">
     <sp-divider size="small"></sp-divider>
+    <!-- Presets (2026-12-02): named settings kept on this computer. -->
+    <div class="section">
+      <sp-detail>PRESETS</sp-detail>
+      <sp-picker id="presetPick" size="s" label="Presets" placeholder="Choose a preset">
+        <sp-menu slot="options" id="presetMenu"></sp-menu>
+      </sp-picker>
+      <div class="preset-row">
+        <sp-textfield id="presetName" size="s" placeholder="Name"></sp-textfield>
+        <sp-action-button id="presetSave" size="s">Save</sp-action-button>
+        <sp-action-button id="presetDelete" size="s" quiet>Delete</sp-action-button>
+      </div>
+    </div>
+
+    <sp-divider size="small"></sp-divider>
     <div class="section">
       <sp-detail>HYPHENATION</sp-detail>
       <sp-body size="XS" id="langNow"></sp-body>
@@ -82,6 +99,8 @@
       <sp-slider id="maxHyph" min="1" max="3" step="1" value="2" show-value="true"><sp-label slot="label">Hyphens in a row</sp-label></sp-slider>
       <sp-checkbox id="sense" checked>Keep phrases together</sp-checkbox>
       <sp-slider id="senseBal" min="0" max="100" step="5" value="50"><sp-label slot="label" id="senseLabel">Shape ↔ Sense · Balanced</sp-label></sp-slider>
+      <sp-checkbox id="ruleRepeat" checked>No repeated first words</sp-checkbox>
+      <sp-checkbox id="ruleDash" checked>No dash at line start</sp-checkbox>
     </div>
 
     <sp-divider size="small"></sp-divider>
@@ -95,8 +114,9 @@
       <div id="trackLimits" style="display: none">
         <sp-slider id="trackMax" min="0" max="30" step="1" value="5" show-value="true"><sp-label slot="label">Letter tracking ±</sp-label></sp-slider>
         <sp-slider id="wordMax" min="0" max="50" step="1" value="25" show-value="true"><sp-label slot="label">Word spaces ± %</sp-label></sp-slider>
+        <sp-slider id="glyphMax" min="0" max="3" step="0.5" value="0" show-value="true"><sp-label slot="label">Glyph scaling ± % (0 = off)</sp-label></sp-slider>
       </div>
-      <sp-slider id="zone" min="8" max="25" step="0.5" value="20" show-value="true"><sp-label slot="label">Rag zone %</sp-label></sp-slider>
+      <sp-slider id="zone" min="8" max="25" step="0.5" value="20" show-value="true"><sp-label slot="label" id="zoneLabel">Rag zone %</sp-label></sp-slider>
       <sp-slider id="band" min="10" max="90" step="1" value="50" show-value="true"><sp-label slot="label" id="bandLabel">Band %</sp-label></sp-slider>
       <div class="row">
         <sp-picker id="phase" size="s" label="Phase">

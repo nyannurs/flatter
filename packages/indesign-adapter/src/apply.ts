@@ -75,6 +75,8 @@ export interface ApplyResult {
   roundLog?: { open: number; widths: number; refused: number; moved: number }[];
   /** Lines whose word spaces were tracked (ADR-015). */
   spacedLines: number;
+  /** Lines whose glyphs are scaled (2026-12-02). */
+  scaledLines: number;
   /** Planned lines that fall outside the frames (overset); they cannot be steered. */
   oversetLines: number;
   /**
@@ -341,6 +343,7 @@ export class FlatterSession {
     try {
       this.port.setTeeth(this.teeth);
       for (const w of this.work) this.port.setTracking(w.data.index, trackingSpans(w, this.usedSlots.get(w.data.index) ?? []));
+      if (this.port.setScale) for (const w of this.work) this.port.setScale(w.data.index, scaleSpans(w, this.usedSlots.get(w.data.index) ?? []));
     } finally {
       this.port.endWrites?.();
     }
@@ -357,7 +360,7 @@ export class FlatterSession {
    * where a forced line break goes (paragraph-relative position of the next line's first character), with a hyphen
    * where the line ends inside a word. Lines that already end at a forced break get none.
    */
-  bakeList(): { index: number; spans: TrackingSpan[]; breaks: { at: number; hyphen: boolean }[] }[] {
+  bakeList(): { index: number; spans: TrackingSpan[]; scale: TrackingSpan[]; breaks: { at: number; hyphen: boolean }[] }[] {
     return this.work.map((w) => {
       const lines = w.plan.lines;
       const breaks: { at: number; hyphen: boolean }[] = [];
@@ -367,7 +370,7 @@ export class FlatterSession {
         const pen = w.items[lines[i]!.breakAt];
         breaks.push({ at, hyphen: !!lines[i]!.endsWithHyphen && pen?.type === 'penalty' && pen.width > 0 });
       }
-      return { index: w.data.index, spans: trackingSpans(w, lines), breaks };
+      return { index: w.data.index, spans: trackingSpans(w, lines), scale: scaleSpans(w, lines), breaks };
     });
   }
 
@@ -506,13 +509,14 @@ export class FlatterSession {
     const linesAsPlanned = results.reduce((s, r) => s + r.linesAsPlanned, 0);
     const trackedLines = this.work.reduce((s, w) => s + w.plan.stats.trackedLines, 0);
     const spacedLines = this.work.reduce((s, w) => s + w.plan.stats.spacedLines, 0);
+    const scaledLines = this.work.reduce((s, w) => s + w.plan.stats.scaledLines, 0);
     // Overset lines are the missing lines of the last paragraph with any visible line, and all lines of the paragraphs
     // after it; a paragraph further up that InDesign set with fewer lines is a miss, not overset (2026-11-26).
     const lastShown = this.current.reduce((m, l) => Math.max(m, l.paragraph), -1);
     const oversetLines = this.overset
       ? this.work.reduce((s, w) => s + (w.data.index > lastShown ? w.plan.lines.length : w.data.index === lastShown ? Math.max(0, w.plan.lines.length - this.linesOf(w.data.index).length) : 0), 0)
       : 0;
-    return { paragraphs: results, rounds: this.rounds, linesPlanned: linesPlanned - oversetLines, linesAsPlanned, teeth: this.teeth.length, trackedLines, spacedLines, oversetLines, probeCheck: { ...this.probeCheck }, roundLog: [...this.roundLog] };
+    return { paragraphs: results, rounds: this.rounds, linesPlanned: linesPlanned - oversetLines, linesAsPlanned, teeth: this.teeth.length, trackedLines, spacedLines, scaledLines, oversetLines, probeCheck: { ...this.probeCheck }, roundLog: [...this.roundLog] };
   }
 
   private hyphenator(lang: HyphenLanguage): Hyphenator {
@@ -604,6 +608,9 @@ function solve(items: Item[], data: ParagraphData, settings: ApplySettings, star
             ...(wordSpaceShare !== undefined && rest.tracking.mode === 'precise' && !draft
               ? { wordSpaceMax: (wordSpaceShare * spaceWidthOf(data) * 1000) / data.size }
               : {}),
+            // Glyph scaling waits while a slider moves, like word spaces; a paragraph whose scale the designer varied
+            // on purpose is never scaled (its letters would lose their own scale).
+            ...(draft || data.mixedScale ? { glyphScaleMax: 0 } : {}),
           },
         }
       : {}),
@@ -642,6 +649,18 @@ function trackingSpans(w: Working, slots: readonly unknown[]): TrackingSpan[] {
       const c = w.measured.charRange[k]![0];
       spans.push({ from: c, to: c + 1, units: l.tracking + l.wordSpace });
     }
+  });
+  return spans;
+}
+
+/** Character spans of the lines the plan scales: the whole line, every glyph included (units: percent). */
+function scaleSpans(w: Working, slots: readonly unknown[]): TrackingSpan[] {
+  const spans: TrackingSpan[] = [];
+  w.plan.lines.forEach((l, i) => {
+    if (slots[i] === undefined || !l.glyphScale || l.endItem <= l.startItem) return;
+    const from = w.measured.charRange[l.startItem]![0];
+    const to = w.measured.charRange[l.endItem - 1]![1];
+    if (to > from) spans.push({ from, to, units: l.glyphScale });
   });
   return spans;
 }

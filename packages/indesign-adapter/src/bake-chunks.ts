@@ -7,8 +7,8 @@
 
 /** A forced line break at a story position; true when a hyphen goes in front of it. */
 export type BreakWrite = [at: number, hyphen: boolean];
-/** Tracking for the story characters from..to (inclusive). */
-export type TrackingWrite = [from: number, to: number, value: number];
+/** Tracking for the story characters from..to (inclusive); with 's', their horizontal scale in percent instead. */
+export type TrackingWrite = [from: number, to: number, value: number, property?: 's'];
 
 export interface BakeChunks {
   /** Break chunks in writing order (story end first). */
@@ -44,7 +44,7 @@ export function bakeChunks(tracking: readonly TrackingWrite[], breaks: readonly 
     }
     return k + before[lo]!;
   };
-  const moved = tracking.map(([a, e, v]): TrackingWrite => [shift(a), shift(e), v]);
+  const moved = tracking.map((w): TrackingWrite => (w[3] ? [shift(w[0]), shift(w[1]), w[2], w[3]] : [shift(w[0]), shift(w[1]), w[2]]));
   return { breaks: split(desc, Math.max(1, size.breaks)), tracking: split(moved, Math.max(1, size.tracking)) };
 }
 

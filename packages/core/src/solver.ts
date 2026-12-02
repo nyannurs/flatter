@@ -45,6 +45,8 @@ interface Node {
   tracking: number;
   /** Tracking added to each word space inside this line, in 1/1000 em (0 = none). */
   wordSpace: number;
+  /** Horizontal glyph scale change in percent (0 = none). */
+  glyph: number;
   /** Index of this line in the paragraph (−1 for the virtual start). Part of the state when widths vary. */
   line: number;
 }
@@ -78,6 +80,25 @@ export function splitAdjustment(
   const cut = (x: number) => Math.trunc(x * 100 + (x > 0 ? 1e-9 : -1e-9)) / 100 || 0; // no -0
   return { t: cut(t), w: cut(w) };
 }
+
+/**
+ * Glyph scaling (2026-12-02): the scale change in percent that brings a line of tracked width `width` to `wantGap`
+ * from the edge `avail`, within ±max, in steps of 0.01 %. InDesign scales the whole tracked line (i54-glyph-scale).
+ * Rounded so the line never ends past its target: down when widening, up (more shrinking) when narrowing.
+ */
+export function glyphFit(width: number, avail: number, wantGap: number, max: number): number {
+  if (!(max > 0) || !(width > 0)) return 0;
+  const raw = ((avail - wantGap) / width - 1) * 100;
+  const g = Math.max(-max, Math.min(max, raw));
+  // Floor in both directions: less widening, or a little more narrowing (the 1e-7 keeps exact values exact).
+  return Math.max(-max, Math.floor(g * 100 + 1e-7) / 100) || 0;
+}
+
+/** Below this miss in points a line is not scaled: the change would not be visible. */
+const GLYPH_MIN_MISS = 0.05;
+
+/** A line that starts with a dash (LineRules.dashStarts). */
+const DASH_START = /^[–—]/;
 
 interface DPResult {
   node: Node;
@@ -181,12 +202,15 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
       // Width one unit of word-space tracking adds (precise mode only: 1/1000 em per space inside the line).
       const spaceUnit = (precise || zoneTracking) && !exempt && P.tracking.wordSpaceMax > 0 ? (P.tracking.emSize / 1000) * M.glueCount(g.start, g.end) : 0;
       const shrink = trackUnit * P.tracking.max + spaceUnit * P.tracking.wordSpaceMax;
+      // Glyph scaling narrows the tracked line by up to this share (precise and functional Laufweite only).
+      const glyphMax = (precise || zoneTracking) && !exempt ? P.tracking.glyphScaleMax : 0;
+      const squeeze = glyphMax / 100;
       // Tracked, the line also takes on the width of its broken-up ligatures.
       const ligExtra = trackUnit > 0 ? M.trackedExtra(g.start, g.end) : 0;
       let overfull = 0;
       // Too wide even with the most tracking. Tracking also breaks ligatures, which widens the line (ligExtra): a line
       // that only fits by tracking must fit with that too (2026-11-26: soft mode priced such lines as band misses).
-      const tooWide = (w: number) => w > avail + TOL && w + (shrink > 0 ? ligExtra : 0) - shrink > avail + TOL;
+      const tooWide = (w: number) => w > avail + TOL && (w + (shrink > 0 ? ligExtra : 0) - shrink) * (1 - squeeze) > avail + TOL;
       if (tooWide(content) || tooWide(g.width)) {
         // Too wide. Soft mode may keep the shortest possible line when nothing fits.
         if (hard || i !== fromIdx) return tooWide(content) ? 'stop' : 'next';
@@ -198,6 +222,7 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
       if (overfull > 0) cost += SOFT_COST.overfull * (1 + overfull);
       let tracking = 0;
       let wordSpace = 0;
+      let glyph = 0;
 
       if (!exempt && functional) {
         // Functional Flattersatz: every line ends inside the Flatterzone, in no fixed order.
@@ -222,6 +247,21 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
               W.trackingBase / 4 +
               W.trackingPrecise * ((t / Math.max(1, P.tracking.max)) ** 2 + (w / Math.max(1, P.tracking.wordSpaceMax)) ** 2) +
               (overfull > 0 ? SOFT_COST.overfull * (1 + overfull) : 0);
+          }
+          // Still outside the zone: glyph scaling takes the rest.
+          if (dist > GLYPH_MIN_MISS && glyphMax > 0) {
+            const g = glyphFit(avail - gap, avail, want, glyphMax);
+            if (g !== 0) {
+              if (tracking === 0 && wordSpace === 0) cost += W.trackingBase / 4;
+              glyph = g;
+              gap = avail - (avail - gap) * (1 + g / 100);
+              dist = gap < lo ? lo - gap : gap > hi ? gap - hi : 0;
+              if (overfull > 0 && gap >= -TOL) {
+                cost -= SOFT_COST.overfull * (1 + overfull);
+                overfull = 0;
+              }
+              cost += W.glyphScale * (g / glyphMax) ** 2;
+            }
           }
         }
         if (dist > TOL) {
@@ -263,11 +303,20 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
           tracking = t;
           wordSpace = w;
           gap = after(t, w);
+          // What letter and word-space tracking could not close, glyph scaling takes (within its maximum).
+          if (glyphMax > 0 && Math.abs(gap - target) > GLYPH_MIN_MISS) {
+            const g = glyphFit(avail - gap, avail, Math.max(target, floorGap), glyphMax);
+            if (g !== 0) {
+              glyph = g;
+              gap = avail - (avail - gap) * (1 + g / 100);
+            }
+          }
           dist = gap < lo ? lo - gap : gap > hi ? gap - hi : 0;
           if (overfull > 0 && gap >= -TOL) overfull = 0;
           cost =
             node.cost +
             W.trackingPrecise * ((t / Math.max(1, P.tracking.max)) ** 2 + (w / Math.max(1, P.tracking.wordSpaceMax)) ** 2) +
+            (glyph !== 0 ? W.glyphScale * (glyph / glyphMax) ** 2 : 0) +
             (overfull > 0 ? SOFT_COST.overfull * (1 + overfull) : 0);
         } else if (dist > TOL && trackUnit > 0) {
           // Tracking rescue: the smallest whole value that brings the line into its band.
@@ -371,6 +420,8 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
         cost += W.sameStart * (startRun >= 3 ? 10 : 1);
       }
       if (!node.virtual && endWord !== undefined && endWord === node.endWord) cost += W.sameEnd;
+      // A dash at the start of a line belongs at the end of the line before.
+      if (!first && W.dashStart > 0 && firstBox?.type === 'box' && DASH_START.test(firstBox.text ?? '')) cost += W.dashStart;
 
       add({
         cost,
@@ -389,6 +440,7 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
         startRun,
         tracking,
         wordSpace,
+        glyph,
         line: lineNo,
       });
 
@@ -426,6 +478,7 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
     startRun: 0,
     tracking: 0,
     wordSpace: 0,
+    glyph: 0,
     line: -1,
   };
   extend(start, 0);
@@ -456,6 +509,8 @@ interface LineSpec {
   tracking: number;
   /** Tracking per word space inside the line, in 1/1000 em (0 = none). */
   wordSpace: number;
+  /** Glyph scale change in percent (0 = none). */
+  glyph: number;
 }
 
 function buildLines(M: ParagraphMetrics, P: ResolvedParams, specs: readonly LineSpec[]): PlannedLine[] {
@@ -465,7 +520,9 @@ function buildLines(M: ParagraphMetrics, P: ResolvedParams, specs: readonly Line
       (spec.tracking
         ? (spec.tracking * P.tracking.emSize * M.trackedChars(g0.start, g0.end)) / 1000 + M.trackedExtra(g0.start, g0.end)
         : 0) + (spec.wordSpace ? (spec.wordSpace * P.tracking.emSize * M.glueCount(g0.start, g0.end)) / 1000 : 0);
-    const g = { ...g0, width: g0.width + trackWidth, ink: g0.ink + trackWidth };
+    // Glyph scaling stretches the whole tracked line (i54-glyph-scale).
+    const k = 1 + spec.glyph / 100;
+    const g = { ...g0, width: (g0.width + trackWidth) * k, ink: (g0.ink + trackWidth) * k };
     const first = spec.a < 0;
     const indent = first ? P.firstLineIndent : 0;
     const available = lineMeasure(P, index) - indent;
@@ -477,11 +534,11 @@ function buildLines(M: ParagraphMetrics, P: ResolvedParams, specs: readonly Line
     // Room between this line's end and the next fragment, both with the line's tracking.
     const perChar = spec.tracking ? (spec.tracking * P.tracking.emSize) / 1000 : 0;
     const perSpace = spec.wordSpace ? (spec.wordSpace * P.tracking.emSize) / 1000 : 0;
-    const slack = M.nextInk(spec.a, spec.b, perChar, perSpace) - g.ink;
+    const slack = M.nextInk(spec.a, spec.b, perChar, perSpace) * k - g.ink;
     // Tracked lines put the tooth halfway into that room (up to a quarter em): InDesign sets some tracked
     // lines up to about 1 pt wider than measured, and a tooth 0.15 pt past the line then pushed its last
     // word down (user's text, 2026-10-17). Untracked lines measure exactly and keep the small margin.
-    const margin = spec.tracking || spec.wordSpace ? Math.max(P.epsilon, 0.25 * P.tracking.emSize) : P.epsilon;
+    const margin = spec.tracking || spec.wordSpace || spec.glyph ? Math.max(P.epsilon, 0.25 * P.tracking.emSize) : P.epsilon;
     const steerWidth =
       kind === 'band'
         ? Math.max(g.ink, Math.min(g.ink + Math.min(margin, slack / 2), Math.max(available, g.ink)))
@@ -512,6 +569,7 @@ function buildLines(M: ParagraphMetrics, P: ResolvedParams, specs: readonly Line
       slack,
       tracking: spec.tracking,
       wordSpace: spec.wordSpace,
+      glyphScale: spec.glyph,
       text: M.text(g.start, g.end, spec.b),
     };
     if (pen?.quality) line.hyphenClass = pen.quality;
@@ -522,7 +580,7 @@ function buildLines(M: ParagraphMetrics, P: ResolvedParams, specs: readonly Line
 function specsFromNode(last: Node): LineSpec[] {
   const chain: LineSpec[] = [];
   for (let node: Node | null = last; node && !node.virtual; node = node.prev) {
-    chain.push({ a: node.a, b: node.b, role: node.role, tracking: node.tracking, wordSpace: node.wordSpace });
+    chain.push({ a: node.a, b: node.b, role: node.role, tracking: node.tracking, wordSpace: node.wordSpace, glyph: node.glyph });
   }
   return chain.reverse();
 }
@@ -547,6 +605,8 @@ export function evaluateBreaks(
   tracking: readonly number[] = [],
   /** Word-space tracking per line in 1/1000 em, as applied in the document. */
   wordSpace: readonly number[] = [],
+  /** Glyph scale change per line in percent, as applied in the document. */
+  glyph: readonly number[] = [],
 ): Evaluation {
   const P = resolveParams(settings, items);
   const M = new ParagraphMetrics(items, P);
@@ -556,7 +616,7 @@ export function evaluateBreaks(
   let role = startRole;
   for (const b of ends) {
     if (b <= a) throw new RangeError(`breaks must be strictly ascending, got ${b} after ${a}`);
-    specs.push({ a, b, role, tracking: tracking[specs.length] ?? 0, wordSpace: wordSpace[specs.length] ?? 0 });
+    specs.push({ a, b, role, tracking: tracking[specs.length] ?? 0, wordSpace: wordSpace[specs.length] ?? 0, glyph: glyph[specs.length] ?? 0 });
     a = b;
     role = opposite(role);
   }

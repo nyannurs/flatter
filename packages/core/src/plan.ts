@@ -37,6 +37,8 @@ export interface PlannedLine {
   tracking: number;
   /** Tracking added to each word space inside the line, in 1/1000 em; 0 when untouched (ADR-015). */
   wordSpace: number;
+  /** Horizontal glyph scale change in percent (−2 = 98 %); 0 when untouched (TrackingRules.glyphScaleMax). */
+  glyphScale: number;
   text: string;
 }
 
@@ -56,6 +58,7 @@ export type ViolationKind =
   | 'sense'
   | 'same-start'
   | 'same-end'
+  | 'dash-start'
   | 'staircase'
   | 'phase-flipped'
   | 'tight-steering'
@@ -87,6 +90,8 @@ export interface PlanStats {
   trackedLines: number;
   /** Lines whose word spaces were tracked (ADR-015). */
   spacedLines: number;
+  /** Lines whose glyphs are scaled (TrackingRules.glyphScaleMax). */
+  scaledLines: number;
   /** Largest distance of a band line's end from its target, in points. */
   edgeMiss: number;
   /** Spread of the long lines' ends and of the short lines' ends (max − min of their gaps), in points. */

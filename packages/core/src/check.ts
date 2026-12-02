@@ -120,8 +120,12 @@ export function checkPlan(lines: readonly PlannedLine[], items: readonly Item[],
     const startWord = prev?.endsWithHyphen ? undefined : wordAt(items, line.startItem, 'start');
     const endWord = line.endsWithHyphen ? undefined : wordAt(items, line.endItem - 1, 'end');
     startRun = startWord !== undefined && startWord === prevStart ? startRun + 1 : 1;
-    if (startRun === 3) {
-      out.push({ kind: 'same-start', severity: 'warning', line: i, message: `Three lines in a row start with "${startWord}".` });
+    // With the rule on (LineRules.repeatedStarts), two in a row already count.
+    if (startRun === (P.lineRules.repeatedStarts ? 2 : 3)) {
+      out.push({ kind: 'same-start', severity: 'warning', line: i, message: `${startRun === 2 ? 'Two' : 'Three'} lines in a row start with "${startWord}".` });
+    }
+    if (P.lineRules.dashStarts && i > 0 && !prev?.endsWithHyphen && /^[–—]/.test(line.text.trimStart())) {
+      out.push({ kind: 'dash-start', severity: 'warning', line: i, message: 'Line starts with a dash; it belongs at the end of the line before.' });
     }
     if (endWord !== undefined && endWord === prevEnd) {
       out.push({ kind: 'same-end', severity: 'info', line: i, message: `Two lines in a row end with "${endWord}".` });
@@ -160,6 +164,18 @@ export function checkPlan(lines: readonly PlannedLine[], items: readonly Item[],
           severity: 'error',
           line: i,
           message: `Word spaces tracked ${line.wordSpace}/1000 em, outside the allowed ±${P.tracking.mode === 'precise' ? P.tracking.wordSpaceMax : 0}.`,
+        });
+      }
+    }
+
+    if (line.glyphScale !== 0) {
+      const ok = P.tracking.enabled && (P.tracking.mode === 'precise' || P.style === 'functional') && Math.abs(line.glyphScale) <= P.tracking.glyphScaleMax + 1e-9;
+      if (!ok) {
+        out.push({
+          kind: 'tracking-limit',
+          severity: 'error',
+          line: i,
+          message: `Glyphs scaled ${line.glyphScale} %, outside the allowed ±${P.tracking.glyphScaleMax} %.`,
         });
       }
     }
@@ -270,6 +286,7 @@ export function planStats(lines: readonly PlannedLine[]): Omit<PlanStats, 'state
     hyphens: lines.filter((l) => l.hyphenClass !== undefined).length,
     trackedLines: lines.filter((l) => l.tracking !== 0).length,
     spacedLines: lines.filter((l) => l.wordSpace !== 0).length,
+    scaledLines: lines.filter((l) => l.glyphScale !== 0).length,
     longGapSpread: spread(band.filter((l) => l.role === 'long').map((l) => l.gap)),
     shortGapSpread: spread(band.filter((l) => l.role === 'short').map((l) => l.gap)),
   };

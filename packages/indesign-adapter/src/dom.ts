@@ -21,6 +21,8 @@ export interface StoryState {
   storyOriginals: { opticalMarginAlignment?: boolean; ignoreWrap?: Record<string, boolean> };
   /** Base tracking per paragraph before the tracking rescue touched it. */
   tracking?: Record<string, number>;
+  /** Horizontal scale per paragraph before Flatter scaled glyphs (percent), for Remove (2026-12-02). */
+  scale?: Record<string, number>;
   appliedAt: string;
   /** Set while the story is frozen (Freeze, plan §6.6): its line breaks are fixed characters. */
   frozen?: { at: string; breaks: number; hyphens: number };
@@ -181,8 +183,10 @@ function readCurrentState(story: Any): { state: StoryState; lost: number } | und
   const map = alignPrints(state.prints, now);
   const originals = remapByParagraph(state.originals, map);
   const tracking = remapByParagraph(state.tracking, map);
+  const scale = remapByParagraph(state.scale, map);
   state.originals = originals.record;
   if (state.tracking) state.tracking = tracking.record;
+  if (state.scale) state.scale = scale.record;
   state.prints = now;
   return { state, lost: originals.lost + tracking.lost };
 }
@@ -310,6 +314,7 @@ export function openSession(story: Any, settings: ApplySettings = {}, opts: { fi
     if (opts.paragraphs) port.only = opts.paragraphs;
     // Measure without the tracking an earlier Apply added.
     if (state.tracking) port.resetTracking(state.tracking);
+    if (state.scale) port.resetScale(state.scale);
     // A story duplicated from a Flatter story carries its tracking but not its record.
     if (settings.tracking?.enabled) port.resetLeftoverTracking();
     const session = new FlatterSession(port);
@@ -361,6 +366,7 @@ export function liveVerify(live: LiveSession): ApplyResult {
 
 function saveState(story: Any, state: StoryState, port: DomPort): void {
   if (Object.keys(port.baseTracking).length) state.tracking = { ...state.tracking, ...port.baseTracking };
+  if (Object.keys(port.baseScale).length) state.scale = { ...state.scale, ...port.baseScale };
   state.appliedAt = new Date().toISOString();
   state.prints = paragraphPrints(story);
   story.insertLabel(STORY_LABEL, JSON.stringify(state));
@@ -421,6 +427,7 @@ export function removeFlatter(story: Any): { teethRemoved: number; settingsResto
         const para = paras.item(Number(p));
         if (para.isValid) para.texts.item(0).tracking = t;
       }
+      resetScaleTo(story, state.scale);
       if (state.storyOriginals.opticalMarginAlignment) story.storyPreferences.opticalMarginAlignment = true;
       for (const f of asArray(story.textContainers)) if (state.storyOriginals.ignoreWrap?.[String(f.id)]) f.textFramePreferences.ignoreWrap = true;
     }
@@ -597,6 +604,7 @@ export function startWholeStory(story: Any, settings: ApplySettings = {}): Whole
       // Tracking from an earlier rag back to the base first: everything after (settings, measuring, inserting the
       // breaks) is several times slower in text split into thousands of tracking ranges (2026-11-19).
       resetTrackingTo(story, state.tracking);
+      resetScaleTo(story, state.scale);
       state.settings = settings;
       delete state.frozen;
       const tFix = Date.now();
@@ -607,6 +615,7 @@ export function startWholeStory(story: Any, settings: ApplySettings = {}): Whole
       port = new DomPort(doc, story, controlLayer(doc));
       // The tracking was reset to these bases above (resetTrackingTo): only record them, no second round of writes.
       if (state.tracking) port.baseTracking = { ...state.tracking };
+      if (state.scale) port.baseScale = { ...state.scale };
       if (settings.tracking?.enabled) port.resetLeftoverTracking();
       const session = new FlatterSession(port);
       const tPrep = Date.now();
@@ -733,6 +742,7 @@ function unfreezeInPlace(story: Any, given?: StoryState): number {
     // Tracking back to each paragraph's base first: removing characters from text split into thousands of tracking
     // ranges cost about 30 ms each, from whole paragraphs a few (2026-11-19).
     resetTrackingTo(story, state.tracking);
+    resetScaleTo(story, state.scale);
     removed = removeByCondition(story, cond);
   }
   // The per-character fallback only for a frozen story whose GREP change removed nothing: it reads every '-' and
@@ -761,6 +771,14 @@ function resetTrackingTo(story: Any, base: Record<string, number> | undefined): 
   for (const [p, t] of Object.entries(base ?? {})) {
     const para = story.paragraphs.item(Number(p));
     if (para.isValid) para.texts.item(0).tracking = t;
+  }
+}
+
+/** Each recorded paragraph's horizontal scale back to its base (whole paragraphs, one write each). */
+function resetScaleTo(story: Any, base: Record<string, number> | undefined): void {
+  for (const [p, v] of Object.entries(base ?? {})) {
+    const para = story.paragraphs.item(Number(p));
+    if (para.isValid) para.texts.item(0).horizontalScale = v;
   }
 }
 

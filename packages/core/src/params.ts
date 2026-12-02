@@ -31,8 +31,12 @@ export interface Weights {
   penultimateHyphen: number;
   /** Multiplier on break costs carried by items (Sinneinheiten). */
   sense: number;
-  /** Two consecutive lines starting with the same word. */
+  /** Two consecutive lines starting with the same word (×10 from the third). Strong when LineRules.repeatedStarts is on. */
   sameStart: number;
+  /** A line starting with a dash (en or em dash): it belongs at the end of the line before (LineRules.dashStarts). */
+  dashStart: number;
+  /** Precise mode: cost of glyph scaling, per (scale / max)², on top of letter and word-space tracking. */
+  glyphScale: number;
   /** Two consecutive lines ending with the same word. */
   sameEnd: number;
   /** Ausgangszeile reads as long after a long line. */
@@ -85,7 +89,23 @@ export interface TrackingRules {
    * wider or narrower (ADR-015). 0 = word spaces stay as set.
    */
   wordSpaceMax: number;
+  /**
+   * Glyph scaling (2026-12-02): the largest horizontal scale change of one line, in percent, narrower or wider.
+   * Used only for the part of a line's miss that letter and word-space tracking cannot close. 0 = off.
+   * InDesign scales the whole tracked line (i54-glyph-scale), so a line's width is its tracked width × scale.
+   */
+  glyphScaleMax: number;
 }
+
+/** Optional line-start rules (2026-12-02). Off, two lines starting with the same word still cost a little. */
+export interface LineRules {
+  /** Avoid neighbouring lines that start with the same word. */
+  repeatedStarts: boolean;
+  /** Avoid lines that start with a dash. */
+  dashStarts: boolean;
+}
+
+export const DEFAULT_LINE_RULES: LineRules = { repeatedStarts: true, dashStarts: true };
 
 /** Suggested maximum when tracking is enabled (ADR-010). */
 export const DEFAULT_TRACKING_MAX = 3;
@@ -144,6 +164,8 @@ export interface FlatterSettings {
   /** Average characters per line. Estimated from the items when omitted. */
   charsPerLine?: number;
   lastLine?: Partial<LastLineRules>;
+  /** Line-start rules (default: both on). */
+  lineRules?: Partial<LineRules>;
   weights?: Partial<Weights>;
   /** Advanced: states kept per break in Soft mode (default 48). Strict mode is always exact. */
   softBeam?: number;
@@ -176,6 +198,7 @@ export interface ResolvedParams {
   /** Multiplier on hyphen costs: wider measures hyphenate less (plan §2A.5). */
   widthFactor: number;
   lastLine: LastLineRules;
+  lineRules: LineRules;
   weights: Weights;
   softBeam: number;
   tracking: TrackingRules;
@@ -193,6 +216,8 @@ const LANGUAGE_WEIGHTS: Record<Language, Weights> = {
     sense: 1,
     sameStart: 15,
     sameEnd: 15,
+    dashStart: 0,
+    glyphScale: 60,
     lastLineTooLong: 1e5,
     lastLineTooShort: 1e4,
     trackingBase: 400,
@@ -215,6 +240,8 @@ const LANGUAGE_WEIGHTS: Record<Language, Weights> = {
     sense: 1,
     sameStart: 15,
     sameEnd: 15,
+    dashStart: 0,
+    glyphScale: 60,
     lastLineTooLong: 1e5,
     lastLineTooShort: 1e4,
     trackingBase: 400,
@@ -233,6 +260,9 @@ export const DEFAULT_LAST_LINE: LastLineRules = {
   shortAfterLong: true,
   minWidth: 0,
 };
+
+/** Cost of breaking an active line-start rule (LineRules). */
+export const LINE_RULE_COST = 300;
 
 /** Below this many characters per line a column counts as narrow. */
 export const NARROW_COLUMN_CHARS = 45;
@@ -290,10 +320,13 @@ export function resolveParams(settings: FlatterSettings, items: readonly Item[] 
     emSize: settings.tracking?.emSize ?? 0,
     safety: settings.tracking?.safety ?? 0.1 * (settings.tracking?.emSize ?? 0),
     wordSpaceMax: settings.tracking?.wordSpaceMax ?? 0,
+    glyphScaleMax: settings.tracking?.glyphScaleMax ?? 0,
   };
+  const lineRules: LineRules = { ...DEFAULT_LINE_RULES, ...settings.lineRules };
   if (tracking.enabled && !(tracking.emSize > 0)) throw new RangeError('tracking.emSize (the font size in points) is required when tracking is enabled');
   if (!(tracking.wordSpaceMax >= 0)) throw new RangeError(`tracking.wordSpaceMax must be zero or more, got ${tracking.wordSpaceMax}`);
   if (!(tracking.max >= 0)) throw new RangeError(`tracking.max must be zero or more, got ${tracking.max}`);
+  if (!(tracking.glyphScaleMax >= 0 && tracking.glyphScaleMax < 50)) throw new RangeError(`tracking.glyphScaleMax must be within 0…50, got ${tracking.glyphScaleMax}`);
   return {
     measure,
     flatterzone,
@@ -316,10 +349,15 @@ export function resolveParams(settings: FlatterSettings, items: readonly Item[] 
     charsPerLine,
     widthFactor,
     lastLine: { ...DEFAULT_LAST_LINE, ...settings.lastLine },
+    lineRules,
     // Functional style: Sinneinheiten weigh four times as much (they are the point of it).
     weights: {
       ...LANGUAGE_WEIGHTS[language],
       sense: LANGUAGE_WEIGHTS[language].sense * (settings.style === 'functional' ? 4 : 1) * senseMultiplier(settings.senseBalance ?? 0.5),
+      // Line-start rules: on, a repeated first word or a dash at the start costs about as much as a hyphen before the
+      // last line; off, a repeated first word keeps its old small cost and a dash costs nothing.
+      sameStart: lineRules.repeatedStarts ? LINE_RULE_COST : LANGUAGE_WEIGHTS[language].sameStart,
+      dashStart: lineRules.dashStarts ? LINE_RULE_COST : 0,
       ...settings.weights,
     },
     softBeam: settings.softBeam ?? 48,

@@ -90,7 +90,10 @@ const BATCH_SCRIPT = [
   '  const doc = app.documents.itemByID(job.doc);',
   '  for (const m of job.moves) doc.rectangles.itemByID(m[0]).geometricBounds = [m[1], m[2], m[3], m[4]];',
   '  const chars = doc.stories.itemByID(job.story).characters;',
-  '  for (const w of job.tracking) (w[0] === w[1] ? chars.item(w[0]) : chars.itemByRange(w[0], w[1])).tracking = w[2];',
+  '  for (const w of job.tracking) {',
+  '    const r = w[0] === w[1] ? chars.item(w[0]) : chars.itemByRange(w[0], w[1]);',
+  "    if (w[3] === 's') r.horizontalScale = w[2]; else r.tracking = w[2];",
+  '  }',
   "  require('uxp').script.setResult('done ' + (job.moves.length + job.tracking.length));",
   '} finally {',
   '  prefs.measurementUnit = unit;',
@@ -124,7 +127,8 @@ const BAKE_SCRIPT = [
   'if (job.tracking) {',
   '  for (var j = 0; j < job.tracking.length; j++) {',
   '    var w = job.tracking[j];',
-  '    (w[0] === w[1] ? chars.item(w[0]) : chars.itemByRange(w[0], w[1])).tracking = w[2];',
+  '    var r = w[0] === w[1] ? chars.item(w[0]) : chars.itemByRange(w[0], w[1]);',
+  "    if (w[3] === 's') r.horizontalScale = w[2]; else r.tracking = w[2];",
   '    n++;',
   '  }',
   '}',
@@ -148,6 +152,46 @@ export function baseTrackingOf(para: Any): number {
 }
 
 export const asArray = <T>(v: T | T[]): T[] => (Array.isArray(v) ? v : [v]);
+
+/** A paragraph's horizontal scale in percent: its letters' common value, else its paragraph style's (100 by default). */
+export function baseScaleOf(para: Any): number {
+  const values = asArray(para.textStyleRanges.everyItem().horizontalScale).map(Number);
+  if (values.every((v) => v === values[0])) return values[0] || 100;
+  return Number(para.appliedParagraphStyle?.horizontalScale) || 100;
+}
+
+/**
+ * Story paragraphs (by start index) whose letters do not share one horizontal scale (two reads over the story's style
+ * ranges). Flatter does not scale their glyphs: the designer set the scale of some letters on purpose.
+ */
+export function mixedScaleStarts(story: Any, starts: readonly number[]): Set<number> {
+  const ranges = story.textStyleRanges.everyItem();
+  const idx = asArray(ranges.index).map(Number);
+  const sc = asArray(ranges.horizontalScale).map(Number);
+  return mixedValueStarts(idx, sc, starts, Number(story.characters.length));
+}
+
+/**
+ * Pure part of mixedScaleStarts: ranges starting at `idx` with `values`, paragraphs starting at `starts` (both
+ * ascending), text length `length`. Returns the starts of paragraphs that overlap ranges of more than one value.
+ */
+export function mixedValueStarts(idx: readonly number[], values: readonly number[], starts: readonly number[], length: number): Set<number> {
+  const out = new Set<number>();
+  const first = new Map<number, number>();
+  let p = 0;
+  for (let r = 0; r < idx.length; r++) {
+    const from = idx[r]!;
+    const to = r + 1 < idx.length ? idx[r + 1]! : length;
+    while (p + 1 < starts.length && starts[p + 1]! <= from) p++;
+    // Every paragraph this range overlaps, from the one it starts in.
+    for (let q = p; q < starts.length && starts[q]! < to; q++) {
+      const seen = first.get(q);
+      if (seen === undefined) first.set(q, values[r]!);
+      else if (seen !== values[r]) out.add(starts[q]!);
+    }
+  }
+  return out;
+}
 
 /** A paragraph to measure: its index, where it starts in the story, its length without the return. */
 export interface MeasureJob {
@@ -353,6 +397,17 @@ export class DomPort implements Port {
       /* older InDesign: its default */
     }
     const languageRuns = readLanguageRuns(story);
+    const paraStartsAll: number[] = [];
+    for (let p = 0, s = 0; p < n; p++) {
+      paraStartsAll.push(s);
+      s += lengths[p]!;
+    }
+    let mixedScale = new Set<number>();
+    try {
+      mixedScale = mixedScaleStarts(story, paraStartsAll);
+    } catch {
+      /* unknown: treat every paragraph as one scale */
+    }
     const out: ParagraphData[] = [];
     const jobs: (MeasureJob & { key: string })[] = [];
     let start = 0;
@@ -407,6 +462,7 @@ export class DomPort implements Port {
           indentsAtWrap,
           ...(capLines[p]! > 0 && capChars[p]! > 0 ? { dropCap: { lines: capLines[p]!, chars: capChars[p]! } } : {}),
           ...(chars.includes('\u0007') ? { indentHere: true } : {}),
+          ...(mixedScale.has(start) ? { mixedScale: true } : {}),
           ...(chars.includes('ß') && sharpSInCapitals(para) ? { unsupported: [SHARP_S_CAPS] } : {}),
         });
       }
@@ -680,7 +736,7 @@ export class DomPort implements Port {
   }
 
   /** Writes collected during a steering pass (beginWrites … endWrites), or undefined when writing directly. */
-  private batch: { moves: [Any, number[]][]; tracking: [number, number, number][]; recount: Set<number> } | undefined;
+  private batch: { moves: [Any, number[]][]; tracking: TrackingWrite[]; recount: Set<number> } | undefined;
   batchRuns = 0;
   batchMs = 0;
   /** Batches the script did not carry out (written directly instead). */
@@ -719,7 +775,11 @@ export class DomPort implements Port {
       // Directly (few writes, or the script did not run). Writing twice is harmless: the values are absolute.
       for (const [rect, bounds] of b.moves) rect.geometricBounds = bounds;
       const chars = this.story.characters;
-      for (const [f, t, v] of b.tracking) (f === t ? chars.item(f) : chars.itemByRange(f, t)).tracking = v;
+      for (const [f, t, v, prop] of b.tracking) {
+        const r = f === t ? chars.item(f) : chars.itemByRange(f, t);
+        if (prop === 's') r.horizontalScale = v;
+        else r.tracking = v;
+      }
     }
     for (const p of b.recount) {
       const w = this.written.get(p);
@@ -732,11 +792,12 @@ export class DomPort implements Port {
    * positions in the text before any break goes in (bake-chunks.ts splits and moves them). Breaks are
    * paragraph-relative character positions where the next line starts.
    */
-  bakeWrites(paragraphs: readonly { index: number; spans: readonly TrackingSpan[]; breaks: readonly { at: number; hyphen: boolean }[] }[]): { tracking: TrackingWrite[]; breaks: BreakWrite[] } {
+  bakeWrites(paragraphs: readonly { index: number; spans: readonly TrackingSpan[]; scale?: readonly TrackingSpan[]; breaks: readonly { at: number; hyphen: boolean }[] }[]): { tracking: TrackingWrite[]; breaks: BreakWrite[] } {
     if (!this.paraStarts.length) this.paragraphs();
     this.beginWrites();
     for (const p of paragraphs) this.setTracking(p.index, p.spans);
-    const tracking = this.batch!.tracking.map(([a, e, v]): TrackingWrite => [a, e, v]);
+    for (const p of paragraphs) if (p.scale) this.setScale(p.index, p.scale);
+    const tracking = [...this.batch!.tracking];
     this.batch = undefined;
     const breaks: BreakWrite[] = [];
     for (const p of paragraphs) {
@@ -849,6 +910,65 @@ export class DomPort implements Port {
   forgetTracking(paragraph: number): void {
     this.lastSpans.delete(paragraph);
     this.written.delete(paragraph);
+    this.lastScale.delete(paragraph);
+  }
+
+  /** Base horizontal scale per paragraph (percent), recorded the first time Flatter scales its glyphs. */
+  baseScale: Record<string, number> = {};
+  /** The scale spans last written per paragraph. */
+  private lastScale = new Map<number, string>();
+
+  /**
+   * Glyph scaling (2026-12-02): set the scale of these spans to base × (1 + units / 100) and every other character of
+   * the paragraph back to the base. Few lines need it, so this reads the paragraph's scale runs (two calls) whenever
+   * its spans change instead of keeping a per-character cache like setTracking.
+   */
+  setScale(paragraph: number, spans: readonly TrackingSpan[]): void {
+    const signature = spans.map((sp) => `${sp.from}:${sp.to}:${sp.units}`).join(',');
+    const key = String(paragraph);
+    if ((this.lastScale.get(paragraph) ?? '') === signature && (spans.length || !(key in this.baseScale))) return;
+    const para = this.story.paragraphs.item(paragraph);
+    if (!spans.length && !(key in this.baseScale)) {
+      this.lastScale.set(paragraph, signature);
+      return;
+    }
+    if (!(key in this.baseScale)) this.baseScale[key] = baseScaleOf(para);
+    const base = this.baseScale[key]!;
+    const n = Number(para.characters.length);
+    const want = new Float64Array(n).fill(base);
+    for (const s of spans) want.fill(Math.round(base * (1 + s.units / 100) * 100) / 100, Math.max(0, s.from), Math.min(n, s.to));
+    const now = new Float64Array(n).fill(base);
+    const ranges = para.textStyleRanges.everyItem();
+    const idx = asArray(ranges.index).map(Number);
+    const sc = asArray(ranges.horizontalScale).map(Number);
+    const start = Number(para.index);
+    for (let r = 0; r < idx.length; r++) now.fill(sc[r] ?? base, Math.max(0, idx[r]! - start), Math.min(n, r + 1 < idx.length ? idx[r + 1]! - start : n));
+    const at = this.paraStarts[paragraph];
+    const chars = at !== undefined ? this.story.characters : para.characters;
+    const off = at ?? 0;
+    let k = 0;
+    while (k < n) {
+      if (Math.abs(want[k]! - now[k]!) < 1e-6) {
+        k++;
+        continue;
+      }
+      let e = k + 1;
+      while (e < n && want[e] === want[k] && Math.abs(want[e]! - now[e]!) >= 1e-6) e++;
+      if (this.batch && at !== undefined) this.batch.tracking.push([off + k, off + e - 1, want[k]!, 's']);
+      else (e - k === 1 ? chars.item(off + k) : chars.itemByRange(off + k, off + e - 1)).horizontalScale = want[k]!;
+      k = e;
+    }
+    this.lastScale.set(paragraph, signature);
+  }
+
+  /** Reset paragraphs to their recorded base scale (before measuring, and on Remove). */
+  resetScale(base: Record<string, number>): void {
+    for (const [p, v] of Object.entries(base)) {
+      const para = this.story.paragraphs.item(Number(p));
+      if (para.isValid) para.texts.item(0).horizontalScale = v;
+    }
+    this.baseScale = { ...base };
+    this.lastScale.clear();
   }
   /** Tracking writes made, and paragraphs skipped as unchanged (for timing reports). */
   trackingWrites = 0;

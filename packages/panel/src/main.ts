@@ -22,6 +22,8 @@ import {
   steeringFailed,
   isUserError,
   paragraphAt,
+  inPoints,
+  asArray,
   type SelfCheckResult,
   type ApplyResult,
   type ApplySettings,
@@ -48,6 +50,11 @@ const checked = (id: string) => !!$(id).checked;
 const picked = (id: string, fallback: string) => String($(id).value || fallback);
 
 interface PanelState {
+  /** The preset last chosen or saved (Delete removes it). */
+  preset?: string;
+  /** The target story's measure and type size, for the rag depth in ems. */
+  em?: { measure: number; size: number };
+  emStory?: number;
   live?: LiveSession;
   /** Apply runs (synchronously, can take seconds on long stories); ticks wait for it. */
   busy: boolean;
@@ -130,7 +137,8 @@ function settingsFromUI(): ApplySettings {
     showBands: checked('showBands'),
     style: state.style,
     // Laufweite in precise mode (ADR-013): every line end is pulled onto its edge, within ±max.
-    ...(tracking ? { tracking: { enabled: true, mode: 'precise' as const, max: num('trackMax') }, wordSpaceShare: num('wordMax') / 100 } : {}),
+    ...(tracking ? { tracking: { enabled: true, mode: 'precise' as const, max: num('trackMax'), glyphScaleMax: num('glyphMax') }, wordSpaceShare: num('wordMax') / 100 } : {}),
+    lineRules: { repeatedStarts: checked('ruleRepeat'), dashStarts: checked('ruleDash') },
   };
 }
 
@@ -165,6 +173,9 @@ function settingsToUI(s: ApplySettings): void {
   $('tracking').checked = !!s.tracking?.enabled;
   if (s.tracking?.max !== undefined) $('trackMax').value = s.tracking.max;
   if (s.wordSpaceShare !== undefined) $('wordMax').value = Math.round(s.wordSpaceShare * 100);
+  $('glyphMax').value = s.tracking?.glyphScaleMax ?? 0;
+  $('ruleRepeat').checked = s.lineRules?.repeatedStarts ?? true;
+  $('ruleDash').checked = s.lineRules?.dashStarts ?? true;
   syncLabels();
 }
 
@@ -310,6 +321,107 @@ function syncLabels(): void {
   $('trackLimits').style.display = checked('tracking') ? '' : 'none';
   $('senseBal').disabled = !checked('sense');
   $('senseLabel').textContent = `Shape ↔ Sense · ${senseHint(num('senseBal'))}`;
+  // Rag depth in ems as well (2026-12-02): the same zone means the same depth at any column width.
+  const em = state.em;
+  $('zoneLabel').textContent = em ? `Rag zone % · ${((num('zone') / 100) * em.measure / em.size).toFixed(1)} em` : 'Rag zone %';
+}
+
+/** The target story's measure and type size, for the rag depth in ems (a few reads when the story changes). */
+function readEm(story: Any | undefined): { measure: number; size: number } | undefined {
+  if (!story) return undefined;
+  try {
+    return inPoints(() => {
+      const frame = asArray(story.textContainers)[0];
+      const para = story.paragraphs.item(0);
+      if (!frame?.isValid || !para?.isValid) return undefined;
+      const prefs = frame.textFramePreferences;
+      const [y1, x1, y2, x2] = asArray(frame.geometricBounds).map(Number);
+      void y1;
+      void y2;
+      const inset = asArray(prefs.insetSpacing).map(Number);
+      const cols = Math.max(1, Number(prefs.textColumnCount) || 1);
+      const gutter = Number(prefs.textColumnGutter) || 0;
+      const inner = x2! - x1! - (inset[1] ?? 0) - (inset[3] ?? 0);
+      const measure = (inner - gutter * (cols - 1)) / cols - Number(para.leftIndent) - Number(para.rightIndent);
+      const size = Number(para.pointSize);
+      return measure > 0 && size > 0 ? { measure, size } : undefined;
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+// --- Presets (2026-12-02): named settings kept on this computer (localStorage). ----------------------------------
+
+const PRESETS_KEY = 'flatter-presets';
+
+function loadPresets(): Record<string, ApplySettings> {
+  try {
+    const v = JSON.parse(localStorage.getItem(PRESETS_KEY) ?? '{}');
+    return v && typeof v === 'object' ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+function storePresets(p: Record<string, ApplySettings>): void {
+  try {
+    localStorage.setItem(PRESETS_KEY, JSON.stringify(p));
+  } catch {
+    setStatus('Presets could not be saved on this computer.', 'bad');
+  }
+}
+
+function showPresets(selected?: string): void {
+  const menu = $('presetMenu');
+  while (menu.firstChild) menu.removeChild(menu.firstChild);
+  const names = Object.keys(loadPresets()).sort((a, b) => a.localeCompare(b));
+  for (const name of names) {
+    const item = document.createElement('sp-menu-item') as Any;
+    item.setAttribute('value', name);
+    item.textContent = name;
+    if (name === selected) item.selected = true;
+    menu.appendChild(item);
+  }
+  $('presetDelete').disabled = !selected;
+}
+
+function savePreset(): void {
+  const name = String($('presetName').value ?? '').trim();
+  if (!name) {
+    setStatus('Type a name for the preset first.', 'bad');
+    return;
+  }
+  const presets = loadPresets();
+  const { showBands: _b, ...settings } = settingsFromUI();
+  presets[name] = settings;
+  storePresets(presets);
+  showPresets(name);
+  state.preset = name;
+  $('presetName').value = '';
+  setStatus(`Preset "${name}" saved`, 'ok');
+}
+
+function loadPreset(): void {
+  const name = picked('presetPick', '');
+  const preset = name ? loadPresets()[name] : undefined;
+  if (!preset) return;
+  state.preset = name;
+  $('presetDelete').disabled = false;
+  settingsToUI({ ...preset, showBands: checked('showBands') });
+  setStatus(`Preset "${name}"`, 'ok');
+  onInput();
+}
+
+function deletePreset(): void {
+  const name = state.preset;
+  if (!name) return;
+  const presets = loadPresets();
+  delete presets[name];
+  storePresets(presets);
+  state.preset = undefined;
+  showPresets();
+  setStatus(`Preset "${name}" deleted`, 'ok');
 }
 
 /** Shape ↔ Sense (ADR-025): what the slider position means. */
@@ -406,7 +518,7 @@ function renderResult(r: ApplyResult, ms?: number, act = true): void {
       (r.oversetLines ? ` · ${r.oversetLines} overset` : '') +
       (ms !== undefined ? ` · ${seconds(ms)}` : '') +
       (problems.length ? ` · ${problems.length} ${problems.length === 1 ? 'problem' : 'problems'} listed at the bottom` : ''),
-    `${edges} ${strict}/${r.paragraphs.length} paragraphs strict. ${r.trackedLines} lines tracked, ${r.spacedLines} with adjusted word spaces.` +
+    `${edges} ${strict}/${r.paragraphs.length} paragraphs strict. ${r.trackedLines} lines tracked, ${r.spacedLines} with adjusted word spaces${r.scaledLines ? `, ${r.scaledLines} with scaled glyphs` : ''}.` +
       (r.oversetLines ? ` ${r.oversetLines} lines overset (not visible, not set).` : '') +
       (state.lastTickMs !== undefined ? ` Last slider tick ${seconds(state.lastTickMs)}.` : ''),
   );
@@ -904,7 +1016,7 @@ function tick(): void {
     const t0 = Date.now();
     const settings = settingsFromUI();
     // While a slider moves, word spaces wait: they are applied once the slider stops (see verify).
-    const draft = !!settings.tracking?.enabled && (settings.wordSpaceShare ?? 0) > 0;
+    const draft = !!settings.tracking?.enabled && ((settings.wordSpaceShare ?? 0) > 0 || (settings.tracking.glyphScaleMax ?? 0) > 0);
     liveUpdate(state.live, draft ? { ...settings, draft: true } : settings, !state.dragging);
     state.draft = draft;
     state.dragging = true;
@@ -974,6 +1086,11 @@ function storyStart(story: Any): string {
 
 /** The story line: its first words and the paragraphs Preview works on; the estimate under the buttons. */
 function showTarget(story: Any): void {
+  if (state.emStory !== story.id) {
+    state.emStory = story.id;
+    state.em = readEm(story);
+    syncLabels();
+  }
   const words = storyStart(story);
   const preview = state.preview?.storyId === story.id ? state.preview : undefined;
   const selected = selectedParagraphs(story);
@@ -1045,11 +1162,15 @@ function listenForSelection(): void {
 }
 
 function init(): void {
-  for (const id of ['zone', 'band', 'maxHyph', 'senseBal', 'trackMax', 'wordMax']) {
+  for (const id of ['zone', 'band', 'maxHyph', 'senseBal', 'trackMax', 'wordMax', 'glyphMax']) {
     $(id).addEventListener('input', onInput);
     $(id).addEventListener('change', onInput);
   }
-  for (const id of ['phase', 'mode', 'hyphenation', 'sense', 'continuous', 'tracking', 'showBands']) $(id).addEventListener('change', onInput);
+  for (const id of ['phase', 'mode', 'hyphenation', 'sense', 'continuous', 'tracking', 'showBands', 'ruleRepeat', 'ruleDash']) $(id).addEventListener('change', onInput);
+  $('presetPick').addEventListener('change', loadPreset);
+  $('presetSave').addEventListener('click', savePreset);
+  $('presetDelete').addEventListener('click', deletePreset);
+  showPresets();
   // The estimate depends on Laufweite (more writes).
   $('tracking').addEventListener('change', () => showEstimate(workingStory()));
   // Preview measures afresh each time (it was Recompute too): five paragraphs measure in well under a second.
@@ -1102,6 +1223,37 @@ function init(): void {
       runSelfCheck,
       showAlarm,
       alarmState,
+      ui: (cmd: Any) => {
+        if (cmd.glyph !== undefined) $('glyphMax').value = Number(cmd.glyph);
+        if (cmd.tracking !== undefined) $('tracking').checked = !!cmd.tracking;
+        if (cmd.dash !== undefined) $('ruleDash').checked = !!cmd.dash;
+        if (cmd.save) {
+          $('presetName').value = String(cmd.save);
+          savePreset();
+        }
+        if (cmd.load) {
+          pick('presetPick', String(cmd.load));
+          loadPreset();
+        }
+        if (cmd.delete) deletePreset();
+        const story = targetStory();
+        if (story) {
+          state.emStory = undefined;
+          showTarget(story);
+        }
+        syncLabels();
+        const menu = Array.from($('presetMenu').querySelectorAll('sp-menu-item') as ArrayLike<Any>).map((i) => String(i.textContent));
+        return {
+          settings: settingsFromUI(),
+          zoneLabel: String($('zoneLabel').textContent),
+          em: state.em,
+          presets: Object.keys(loadPresets()),
+          menu,
+          deleteDisabled: !!$('presetDelete').disabled,
+          status: String($('status').textContent),
+          glyphVisible: $('trackLimits').style.display !== 'none',
+        };
+      },
       setTarget: (story: Any) => {
         devStory = story;
         state.live = undefined;

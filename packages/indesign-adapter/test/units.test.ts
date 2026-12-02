@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Plan, PlannedLine } from '@flatter/core';
-import { bandsFor, mergeBands, ragOnLeft, textArea, checkParagraph, checkStory, itemsFromMeasured, mergePoints, sameWordPoints, toothFor, type LineSlot } from '../src/index.ts';
+import { bandsFor, mixedValueStarts, mergeBands, ragOnLeft, textArea, checkParagraph, checkStory, itemsFromMeasured, mergePoints, sameWordPoints, toothFor, type LineSlot } from '../src/index.ts';
 
 const adv = (s: string) => [...s].map((c) => (c === ' ' ? 2.5 : 5));
 
@@ -246,5 +246,16 @@ describe('typed hyphens in compounds', () => {
     const pens = m.items.map((it, k) => (it.type === 'penalty' ? k : -1)).filter((k) => k >= 0);
     expect(sameWordPoints(m.items, pens[0]!)).toEqual([pens[0], pens[1]]);
     expect(sameWordPoints(m.items, pens[2]!)).toEqual([pens[2]]);
+  });
+});
+
+describe('mixedValueStarts (glyph scale left alone, 2026-12-02)', () => {
+  it('finds paragraphs whose letters carry more than one scale', () => {
+    // Paragraphs start at 0, 10, 20 (length 30). Ranges: 0–14 at 100, 14–16 at 90, 16–30 at 100.
+    expect([...mixedValueStarts([0, 14, 16], [100, 90, 100], [0, 10, 20], 30)]).toEqual([10]);
+    // One range over all paragraphs: none mixed.
+    expect([...mixedValueStarts([0], [100], [0, 10, 20], 30)]).toEqual([]);
+    // A change exactly at a paragraph start: neither paragraph mixed.
+    expect([...mixedValueStarts([0, 10], [100, 95], [0, 10, 20], 30)]).toEqual([]);
   });
 });

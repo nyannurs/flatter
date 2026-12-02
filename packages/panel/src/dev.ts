@@ -6,7 +6,8 @@
  * { "cmd": "alarm-demo" } and { "cmd": "panel-state" } (the compatibility alarm), { "cmd": "recovery" } (automatic
  * re-measure when the lines no longer match the measurements), { "cmd": "bench", "kind": "micro" | "apply", "n": 200,
  * "mode": "inline" | "fn" | "string" | "file", "file": "/path/i41-speed.idjs" } (speed: the same work run in the panel, through
- * doScript with a function, or as a separate script).
+ * doScript with a function, or as a separate script), { "cmd": "ui", "glyph": 2, "save": "name", "load": "name",
+ * "delete": true } (the panel's settings, labels and presets; optional actions on them).
  */
 import { liveUpdate, liveVerify, openSession, removeFlatter } from '@flatter/indesign-adapter';
 import { runBench, type BenchConfig } from './bench.ts';
@@ -36,6 +37,8 @@ export interface DevHooks {
   verify: () => void;
   busy: () => boolean;
   result: () => unknown;
+  /** The new controls (2026-12-02): settings as the panel reads them, labels, presets; optional preset actions. */
+  ui: (cmd: Any) => unknown;
 }
 
 export function startDevChannel(hooks?: DevHooks): void {
@@ -59,6 +62,7 @@ export function startDevChannel(hooks?: DevHooks): void {
       } else if (cmd.cmd === 'panel-state' && hooks) result = hooks.alarmState();
       else if (cmd.cmd === 'recovery' && hooks) result = await recovery(hooks);
       else if (cmd.cmd === 'bench') result = bench(cmd);
+      else if (cmd.cmd === 'ui' && hooks) result = hooks.ui(cmd);
       else result = { error: `unknown command ${cmd.cmd}` };
     } catch (e) {
       result = { error: String(e), stack: String((e as Error)?.stack ?? '') };

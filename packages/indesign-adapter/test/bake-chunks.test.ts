@@ -43,3 +43,10 @@ describe('Set whole story in chunks', () => {
     );
   });
 });
+
+describe('glyph scale writes (2026-12-02)', () => {
+  it('keep their property flag when positions move', () => {
+    const { tracking } = bakeChunks([[10, 20, 98.5, 's'], [10, 20, 5]], [[5, true]]);
+    expect(tracking.flat()).toEqual([[12, 22, 98.5, 's'], [12, 22, 5]]);
+  });
+});

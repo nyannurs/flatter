@@ -49,6 +49,8 @@ export interface ParagraphData {
    * the line; those lines are as wide as the read-back shows (from where their text starts).
    */
   dropCap?: { lines: number; chars: number };
+  /** The paragraph's letters do not all share one horizontal scale: Flatter leaves its glyph scale alone. */
+  mixedScale?: boolean;
   /** The paragraph contains Indent to Here: lines after it start where its next character stands (read back). */
   indentHere?: boolean;
 }
@@ -82,6 +84,11 @@ export interface Port {
    * paragraph's base tracking, and reset every other character of the paragraph to the base.
    */
   setTracking(paragraph: number, spans: readonly TrackingSpan[]): void;
+  /**
+   * Optional: glyph scaling (2026-12-02). Set the horizontal scale of these spans to the paragraph's base scale changed
+   * by `units` percent, and every other character back to the base.
+   */
+  setScale?(paragraph: number, spans: readonly TrackingSpan[]): void;
   /** Optional: a steering pass begins; the port may collect its writes and carry them out together in endWrites. */
   beginWrites?(): void;
   /** Optional: the steering pass's teeth and tracking are all given; carry out what was collected. */
