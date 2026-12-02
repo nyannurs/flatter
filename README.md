@@ -8,7 +8,7 @@ Flatter is a plugin for Adobe InDesign that gives ragged text (Flattersatz) an e
 
 ### [⬇ Download Flatter](https://github.com/nyannurs/flatter/releases/latest/download/Flatter.ccx)
 
-Version 0.7.2 · Mac · English InDesign 2026 or newer
+Version 0.8.0 · Mac · English InDesign 2026 or newer
 
 ## AI Disclaimer
 
@@ -34,9 +34,10 @@ Flatter works in two steps: try your settings on a few paragraphs, then set the 
 1. **Click into a text frame** (or put the cursor in the text).
 2. Press **Preview**. Flatter sets up to five paragraphs (or the paragraphs you selected) and shows them live.
 3. **Adjust** the settings from top to bottom. The previewed text changes as you drag.
-   - **Hyphenation**: Safe or Normal, how many hyphenated lines in a row, and **Keep phrases together** (no line ending on "the", "a", "der" or a number without its unit). Shape ↔ Sense decides how much the shape may give way to that.
-   - **Rag**: Aesthetic or Functional. **Align line ends exactly** nudges letter and word spacing a tiny bit so every line ends exactly where it should.
-   - **Rag zone**: how far short lines end from the edge. **Band**: how precisely lines hit their position.
+   - **Hyphenation**: Safe or Normal, how many hyphenated lines in a row, and **Keep phrases together** (no line ending on "the", "a", "der" or a number without its unit). Shape ↔ Sense decides how much the shape may give way to that. **No repeated first words** and **No dash at line start** keep line starts clean.
+   - **Rag**: Aesthetic or Functional. **Align line ends exactly** nudges letter and word spacing a tiny bit so every line ends exactly where it should. **Glyph scaling** (off by default) may also widen or narrow the letters by up to a few percent when spacing alone is not enough.
+   - **Rag zone**: how far short lines end from the edge, also shown in ems. **Band**: how precisely lines hit their position.
+   - **Presets** (at the top): save your settings under a name and pick them again later.
 4. Press **Apply to whole story**. Flatter sets every paragraph with these settings and shows a progress bar. You can keep working in InDesign or press **Cancel**.
 
 **Undo:** every action is a single Cmd+Z.
