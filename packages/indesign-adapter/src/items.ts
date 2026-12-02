@@ -91,6 +91,14 @@ export function itemsFromMeasured(chars: readonly string[], advances: readonly n
       let e = k + 1;
       while (e < chars.length && SPACE.test(chars[e]!) && NO_BREAK_SPACE.test(chars[e]!) === NO_BREAK_SPACE.test(c)) e++;
       const noBreak = NO_BREAK_SPACE.test(c);
+      // Spaces before the paragraph's end or a forced break hang in InDesign: no line can end there with nothing after
+      // it (a Return typed after a space planned an empty last line, 2026-12-02).
+      if (e >= chars.length || FORCED_BREAK.test(chars[e]!)) {
+        items.push({ type: 'glue', width: 0, noBreak: true });
+        charRange.push([k, e]);
+        k = e;
+        continue;
+      }
       items.push(noBreak ? { type: 'glue', width: width(k, e), noBreak: true } : { type: 'glue', width: width(k, e) });
       charRange.push([k, e]);
       if (!noBreak) pendingGlue = { index: items.length - 1, start: k };

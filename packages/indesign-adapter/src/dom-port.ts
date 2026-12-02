@@ -135,6 +135,47 @@ const BAKE_SCRIPT = [
   "'done ' + n;",
 ].join('\n');
 
+/** App label that passes a paragraph range to LINES_SCRIPT. */
+const LINES_LABEL = 'flatter-lines-job';
+
+/**
+ * ExtendScript: where the lines of a paragraph range start and where their ink ends (the last character that is not a
+ * space, a break or a soft hyphen), two reads per line. Rows "paragraph,line,start,end"; start and end are empty for
+ * an overset line. Runs to completion at once (6–10 times faster than the same reads from the panel, 2026-11-18).
+ */
+const LINES_SCRIPT = [
+  `var job = eval('(' + app.extractLabel('${LINES_LABEL}') + ')');`,
+  'var story = app.documents.itemByID(job.doc).stories.itemByID(job.story);',
+  'var out = [];',
+  'for (var p = job.from; p <= job.to; p++) {',
+  '  var para = story.paragraphs.item(p);',
+  '  if (!para.isValid) break;',
+  '  var lines = para.lines;',
+  '  var n = lines.length;',
+  '  for (var i = 0; i < n; i++) {',
+  '    var line = lines.item(i);',
+  '    var c = line.contents;',
+  '    var k = c.length - 1;',
+  "    while (k > 0 && /[\\s\\u00ad\\u2028]/.test(c.charAt(k))) k--;",
+  '    try {',
+  '      var ch = line.characters;',
+  "      out.push(p + ',' + i + ',' + ch.item(0).horizontalOffset + ',' + ch.item(k).endHorizontalOffset);",
+  '    } catch (e) {',
+  "      out.push(p + ',' + i + ',,');",
+  '    }',
+  '  }',
+  '}',
+  "out.join(';');",
+].join('\n');
+
+/** One line of a paragraph as set: where it starts and where its ink ends (points; undefined when overset). */
+export interface SetLine {
+  paragraph: number;
+  line: number;
+  start?: number;
+  end?: number;
+}
+
 /** Probe cache entries from other versions are dropped (see the DomPort constructor). */
 const PROBE_VERSION = 'v3';
 const TOLERANCE = 0.4;
@@ -164,8 +205,8 @@ export function baseScaleOf(para: Any): number {
  * Story paragraphs (by start index) whose letters do not share one horizontal scale (two reads over the story's style
  * ranges). Flatter does not scale their glyphs: the designer set the scale of some letters on purpose.
  */
-export function mixedScaleStarts(story: Any, starts: readonly number[]): Set<number> {
-  const ranges = story.textStyleRanges.everyItem();
+export function mixedScaleStarts(story: Any, starts: readonly number[], text: Any = story): Set<number> {
+  const ranges = text.textStyleRanges.everyItem();
   const idx = asArray(ranges.index).map(Number);
   const sc = asArray(ranges.horizontalScale).map(Number);
   return mixedValueStarts(idx, sc, starts, Number(story.characters.length));
@@ -248,6 +289,55 @@ function measureKey(para: Any): string {
  * (the panel's Recompute does this, e.g. after changing formatting inside a paragraph).
  */
 const measureCache = new Map<string, number[]>();
+
+/**
+ * The measuring bench kept open between re-sets while the designer types (ADR-044): a hidden document, closed by
+ * closeKeptBench when typing pauses for longer or Flatter stops watching. Only for the document it measured for.
+ */
+const keptBench: { keep: boolean; doc?: Any; text?: Any; from?: Any; trace: string[] } = { keep: false, trace: [] };
+const benchTrace = (e: string) => {
+  keptBench.trace.push(e);
+  if (keptBench.trace.length > 30) keptBench.trace.shift();
+};
+
+/** Keep the measuring bench open between runs for this document (true), or close it now (false). */
+export function keepBench(doc: Any | undefined): void {
+  benchTrace(doc ? 'keep' : 'unkeep');
+  if (!doc) {
+    keptBench.keep = false;
+    closeKeptBench();
+    return;
+  }
+  if (!sameDoc(keptBench.from, doc)) closeKeptBench();
+  keptBench.keep = true;
+  keptBench.from = doc;
+}
+
+/** UXP hands out a new object for the same document on every access: compare by id (2026-12-02). */
+function sameDoc(a: Any, b: Any): boolean {
+  try {
+    return !!a && !!b && Number(a.id) === Number(b.id);
+  } catch {
+    return false;
+  }
+}
+
+/** For the dev panel's tests: whether a bench is kept open. */
+export function keptBenchState(): { keep: boolean; open: boolean; textValid: boolean; trace: string[] } {
+  return { keep: keptBench.keep, open: !!keptBench.doc?.isValid, textValid: !!keptBench.text?.isValid, trace: [...keptBench.trace] };
+}
+
+/** Close a kept measuring bench. */
+export function closeKeptBench(): void {
+  if (keptBench.doc) benchTrace('close');
+  try {
+    if (keptBench.doc?.isValid) keptBench.doc.close(indesign().SaveOptions.NO);
+  } catch {
+    /* already closed */
+  }
+  keptBench.doc = undefined;
+  keptBench.text = undefined;
+}
 /** Ligature limit per font and size (NaN: the font sets none of the sample's ligatures). */
 const ligatureCache = new Map<string, number>();
 /** Common ligatures; a font sets at least one of them if it has standard ligatures. */
@@ -378,20 +468,36 @@ export class DomPort implements Port {
     if (text.length !== count) throw new Error(`story text (${text.length}) and characters (${count}) do not line up`);
     const paras = story.paragraphs;
     const n = paras.length;
-    const lengths = asArray(paras.everyItem().contents).map((c: Any) => Array.from(String(c)).length);
-    const sizes = asArray(paras.everyItem().pointSize).map(Number);
-    const hyphenationOn = asArray(paras.everyItem().hyphenation).map((v: Any) => v === true);
-    const acrossColumns = asArray(paras.everyItem().hyphenateAcrossColumns).map((v: Any) => v === true);
-    const leadings = asArray(paras.everyItem().leading);
-    const autoLeading = asArray(paras.everyItem().autoLeading).map(Number);
-    const left = asArray(paras.everyItem().leftIndent).map(Number);
-    const right = asArray(paras.everyItem().rightIndent).map(Number);
-    const first = asArray(paras.everyItem().firstLineIndent).map(Number);
-    const spaceBefore = asArray(paras.everyItem().spaceBefore).map(Number);
-    const spaceAfter = asArray(paras.everyItem().spaceAfter).map(Number);
-    const alignments = asArray(paras.everyItem().justification).map(String);
-    const capLines = asArray(paras.everyItem().dropCapLines).map(Number);
-    const capChars = asArray(paras.everyItem().dropCapCharacters).map(Number);
+    // Paragraph starts from one read: lengths follow from them (and the story's length for the last one).
+    const startIndex = asArray(paras.everyItem().index).map(Number);
+    const lengths = startIndex.map((a, p) => (p + 1 < n ? startIndex[p + 1]! : count) - a);
+    // A few paragraphs (a preview, a re-set while typing): their attributes only, not the whole story's (2026-12-02:
+    // reading every paragraph took most of a one-paragraph re-set). Other entries stay empty and are never used.
+    const lo = this.only ? Math.max(0, Math.min(this.only.from, n - 1)) : 0;
+    const hi = this.only ? Math.max(lo, Math.min(this.only.to, n - 1)) : n - 1;
+    // A paragraph range (itemByRange) answers with one value for the whole range, not one per paragraph (2026-12-02),
+    // so a scope is read paragraph by paragraph.
+    const scoped = this.only ? Array.from({ length: hi - lo + 1 }, (_, k) => paras.item(lo + k)) : undefined;
+    const every = scoped ? undefined : paras.everyItem();
+    const read = <T>(attr: string, f: (v: Any) => T): T[] => {
+      const values = scoped ? scoped.map((para) => f(para[attr])) : asArray(every[attr]).map(f);
+      const out: T[] = new Array(n);
+      values.forEach((v, k) => (out[lo + k] = v));
+      return out;
+    };
+    const sizes = read('pointSize', Number);
+    const hyphenationOn = read('hyphenation', (v: Any) => v === true);
+    const acrossColumns = read('hyphenateAcrossColumns', (v: Any) => v === true);
+    const leadings = read('leading', (v: Any) => v);
+    const autoLeading = read('autoLeading', Number);
+    const left = read('leftIndent', Number);
+    const right = read('rightIndent', Number);
+    const first = read('firstLineIndent', Number);
+    const spaceBefore = read('spaceBefore', Number);
+    const spaceAfter = read('spaceAfter', Number);
+    const alignments = read('justification', String);
+    const capLines = read('dropCapLines', Number);
+    const capChars = read('dropCapCharacters', Number);
     const column = this.columnWidth();
     const visibleEnd = this.visibleEnd();
     let indentsAtWrap = true;
@@ -400,7 +506,9 @@ export class DomPort implements Port {
     } catch {
       /* older InDesign: its default */
     }
-    const languageRuns = readLanguageRuns(story);
+    // Only the planned paragraphs' style ranges when there are few (a story set whole has thousands of ranges).
+    const scopeText = this.only ? paras.itemByRange(lo, hi).texts.item(0) : story;
+    const languageRuns = readLanguageRuns(story, scopeText);
     const paraStartsAll: number[] = [];
     for (let p = 0, s = 0; p < n; p++) {
       paraStartsAll.push(s);
@@ -408,7 +516,7 @@ export class DomPort implements Port {
     }
     let mixedScale = new Set<number>();
     try {
-      mixedScale = mixedScaleStarts(story, paraStartsAll);
+      mixedScale = mixedScaleStarts(story, paraStartsAll, scopeText);
     } catch {
       /* unknown: treat every paragraph as one scale */
     }
@@ -423,7 +531,7 @@ export class DomPort implements Port {
       // Leave out paragraphs that start in the overset text: none of their lines can be steered.
       // A paragraph that starts in a frame is planned whole; only its visible lines get teeth.
       // Centred paragraphs are left alone (ADR-026); right-aligned ones are ragged on the left (ADR-037).
-      if (start <= visibleEnd && len > 1 && !keepsAlignment(alignments[p]!) && (!this.only || (p >= this.only.from && p <= this.only.to))) {
+      if (start <= visibleEnd && len > 1 && (!this.only || (p >= this.only.from && p <= this.only.to)) && !keepsAlignment(alignments[p]!)) {
         let chars = text.slice(start, end);
         if (chars[chars.length - 1] === '\r') chars = chars.slice(0, -1);
         const para = paras.item(p);
@@ -822,6 +930,23 @@ export class DomPort implements Port {
     return { tracking, breaks };
   }
 
+  /** The lines of paragraphs from..to as InDesign set them (one ExtendScript call, two reads per line). */
+  setLines(from: number, to: number): SetLine[] {
+    const app = this.id.app;
+    app.insertLabel(LINES_LABEL, JSON.stringify({ doc: Number(this.doc.id), story: Number(this.story.id), from, to }));
+    let result = '';
+    try {
+      result = String(app.doScript(LINES_SCRIPT, this.id.ScriptLanguage.JAVASCRIPT, [], this.id.UndoModes.AUTO_UNDO, 'Flatter'));
+    } finally {
+      app.insertLabel(LINES_LABEL, '');
+    }
+    if (!result) return [];
+    return result.split(';').map((row) => {
+      const [p, l, a, b] = row.split(',');
+      return { paragraph: Number(p), line: Number(l), ...(a ? { start: Number(a) } : {}), ...(b ? { end: Number(b) } : {}) };
+    });
+  }
+
   /** Write one chunk of Set whole story (one ExtendScript call; it merges into the open undo step). */
   writeChunk(chunk: { breaks?: readonly BreakWrite[]; tracking?: readonly TrackingWrite[] }, condition: string): void {
     const app = this.id.app;
@@ -1125,11 +1250,15 @@ export class DomPort implements Port {
     return reset;
   }
 
-  /** Remove the scratch frame used for probing and close the measuring bench. */
+  /** Remove the scratch frame used for probing and close the measuring bench (or keep it, see keepBench). */
   dispose(): void {
     if (this.scratch?.isValid) this.scratch.remove();
     this.scratch = undefined;
-    if (this.bench?.isValid) this.bench.close(this.id.SaveOptions.NO);
+    if (this.bench) benchTrace(keptBench.keep && this.bench?.isValid ? 'dispose-kept' : 'dispose-closed');
+    if (keptBench.keep && this.bench?.isValid) {
+      keptBench.doc = this.bench;
+      keptBench.text = this.benchText;
+    } else if (this.bench?.isValid) this.bench.close(this.id.SaveOptions.NO);
     this.bench = undefined;
   }
 
@@ -1142,6 +1271,17 @@ export class DomPort implements Port {
    */
   private benchFrame(): Any {
     if (this.bench?.isValid && this.benchText?.isValid) return this.benchText;
+    // A bench kept from the last re-set while the designer types (keepBench): opening one costs a few hundred ms.
+    if (keptBench.doc?.isValid && keptBench.text?.isValid && sameDoc(keptBench.from, this.doc)) {
+      this.bench = keptBench.doc;
+      this.benchText = keptBench.text;
+      keptBench.doc = undefined;
+      keptBench.text = undefined;
+      benchTrace('reused');
+      return this.benchText;
+    }
+    benchTrace(`new(kept ${!!keptBench.doc?.isValid}, text ${!!keptBench.text?.isValid}, same ${sameDoc(keptBench.from, this.doc)})`);
+    closeKeptBench();
     const id = this.id;
     const bench = id.app.documents.add({ showingWindow: false });
     bench.viewPreferences.horizontalMeasurementUnits = id.MeasurementUnits.POINTS;
@@ -1460,8 +1600,8 @@ export class DomPort implements Port {
  * The story's languages as runs of story character indices, read from its text style ranges (one call each for their
  * starts, lengths and languages; 6,000 ranges take about 0.1 s).
  */
-export function readLanguageRuns(story: Any): LanguageRun[] {
-  const ranges = story.textStyleRanges.everyItem();
+export function readLanguageRuns(story: Any, text: Any = story): LanguageRun[] {
+  const ranges = text.textStyleRanges.everyItem();
   const starts = asArray(ranges.index).map(Number);
   const lengths = asArray(ranges.length).map(Number);
   const languages = asArray(ranges.appliedLanguage);

@@ -5,9 +5,9 @@
 import { FlatterUserError } from './errors.ts';
 import { bakeChunks, insertedLength, type BreakWrite, type TrackingWrite } from './bake-chunks.ts';
 import { DEFAULT_MAX_ROUNDS, FlatterSession, type ApplyResult, type ApplySettings } from './apply.ts';
-import { asArray, CONTROL_LAYER, controlLayer, DomPort, indesign, localNames, readLanguageRuns, removeBands, TOOTH_LABEL, type Any } from './dom-port.ts';
+import { asArray, CONTROL_LAYER, controlLayer, DomPort, indesign, localNames, readLanguageRuns, removeBands, TOOTH_LABEL, type Any, type SetLine } from './dom-port.ts';
 import { paragraphLanguages, rememberLocale } from './languages.ts';
-import { alignPrints, paragraphAt, paragraphPrint, remapByParagraph } from './paragraph-match.ts';
+import { ownedScope, pairEdited, alignPrints, paragraphAt, paragraphPrint, remapByParagraph } from './paragraph-match.ts';
 import { checkParagraph, checkStory, FIXED_FROM_AUTO, keepsAlignment, REQUIRED_SETTINGS, type SettingIssue, type SettingValue } from './settings.ts';
 
 export const STORY_LABEL = 'flatter';
@@ -26,6 +26,13 @@ export interface StoryState {
   appliedAt: string;
   /** Set while the story is frozen (Freeze, plan §6.6): its line breaks are fixed characters. */
   frozen?: { at: string; breaks: number; hyphens: number };
+  /** Paragraphs a Preview set with fixed line breaks (ADR-044), so Unfreeze and Remove take them out too. */
+  baked?: boolean;
+  /**
+   * Paragraphs a Preview set (ADR-044), keyed by paragraph number like `originals`: a re-set while typing touches only
+   * these (every paragraph when the story is frozen whole).
+   */
+  set?: Record<string, number>;
   /**
    * Fingerprint of every paragraph when the record was saved (paragraph-match.ts): the keys of `originals` and
    * `tracking` are paragraph numbers, and paragraphs added or deleted since shift them; readCurrentState maps them back.
@@ -174,16 +181,18 @@ function paragraphPrints(story: Any): string[] {
  * found again (deleted, or their start rewritten); their originals are dropped. Records saved before fingerprints
  * existed are used as they are.
  */
-function readCurrentState(story: Any): { state: StoryState; lost: number } | undefined {
+function readCurrentState(story: Any, edited?: { from: number; to: number }): { state: StoryState; lost: number } | undefined {
   const state = readState(story);
   if (!state) return undefined;
   if (!state.prints) return { state, lost: 0 };
   const now = paragraphPrints(story);
   if (now.length === state.prints.length && now.every((p, k) => p === state.prints![k])) return { state, lost: 0 };
   const map = alignPrints(state.prints, now);
+  if (edited) pairEdited(map, edited, state.prints.length);
   const originals = remapByParagraph(state.originals, map);
   const tracking = remapByParagraph(state.tracking, map);
   const scale = remapByParagraph(state.scale, map);
+  if (state.set) state.set = remapByParagraph(state.set, map).record;
   state.originals = originals.record;
   if (state.tracking) state.tracking = tracking.record;
   if (state.scale) state.scale = scale.record;
@@ -372,6 +381,301 @@ function saveState(story: Any, state: StoryState, port: DomPort): void {
   story.insertLabel(STORY_LABEL, JSON.stringify(state));
 }
 
+// --- Preview with fixed line breaks (ADR-044) -----------------------------------------------------
+
+/** One planned line of a preview and where InDesign set it. */
+export interface PreviewLine {
+  paragraph: number;
+  line: number;
+  role: 'long' | 'short';
+  kind: string;
+  /** Distance from the right edge of the measure the plan aims for (points). */
+  target: number;
+  /** Planned distance from the edge. */
+  planned: number;
+  /** Distance from the edge as set (planned plus the difference between set and planned ink width); undefined if overset. */
+  actual?: number;
+  /** Width available to the line. */
+  available: number;
+  /** The line's band as distances from the edge (lo nearer the edge). */
+  band: [number, number];
+  /** The plan pulls the line onto its target (precise Laufweite); otherwise anywhere in its band is right. */
+  precise: boolean;
+}
+
+export interface PreviewReport {
+  result: ApplyResult;
+  lines: PreviewLine[];
+  /** Planned lines InDesign set with a different line count (it broke a line the plan did not). */
+  missed: number;
+  ms: number;
+  timings: Record<string, number>;
+}
+
+/** A preview kept alive by the panel between slider ticks: its paragraphs carry Flatter's fixed line breaks. */
+export interface PreviewSession {
+  story: Any;
+  port: DomPort;
+  session: FlatterSession;
+  state: StoryState;
+  scope: { from: number; to: number };
+  /** storySignature after the last write: anything else means the text was edited. */
+  signature: string;
+}
+
+/**
+ * Take Flatter's fixed line breaks and hyphens out of these paragraphs and put their tracking and scale back to the
+ * recorded bases. Paragraph numbers do not change (forced line breaks are not paragraph returns).
+ */
+function unbakeScope(story: Any, scope: { from: number; to: number }, state: StoryState | undefined): number {
+  for (let p = scope.from; p <= scope.to; p++) {
+    const para = story.paragraphs.item(p);
+    if (!para.isValid) break;
+    const t = state?.tracking?.[String(p)];
+    const v = state?.scale?.[String(p)];
+    if (t !== undefined) para.texts.item(0).tracking = t;
+    if (v !== undefined) para.texts.item(0).horizontalScale = v;
+  }
+  const cond = story.parent.conditions.itemByName(FROZEN_CONDITION);
+  if (!cond.isValid) return 0;
+  const last = Math.min(scope.to, Number(story.paragraphs.length) - 1);
+  if (last < scope.from) return 0;
+  return removeByCondition(story.paragraphs.itemByRange(scope.from, last).texts.item(0), cond);
+}
+
+/** Plan with these settings and write the breaks, tracking and scale of the scope's paragraphs, then read them back. */
+function bakePreview(live: PreviewSession, settings: ApplySettings, timings: Record<string, number>, sign = true): PreviewReport {
+  const t0 = Date.now();
+  const { story, port, session } = live;
+  session.plan(settings);
+  const tPlan = Date.now();
+  const list = session.bakeList();
+  const doc = story.parent;
+  let cond = doc.conditions.itemByName(FROZEN_CONDITION);
+  if (!cond.isValid) cond = doc.conditions.add({ name: FROZEN_CONDITION });
+  cond.visible = true;
+  const writes = port.bakeWrites(list);
+  // A few paragraphs: everything in one call (breaks from the end of the story backwards, then the moved tracking).
+  const split = bakeChunks(writes.tracking, writes.breaks);
+  port.writeChunk({ breaks: split.breaks.flat(), tracking: split.tracking.flat() }, FROZEN_CONDITION);
+  const tWrite = Date.now();
+  live.state.settings = settings;
+  live.state.baked = true;
+  const set = port.setLines(live.scope.from, live.scope.to);
+  const planned = session.result();
+  const lines: PreviewLine[] = [];
+  let missed = 0;
+  // The session's own comparison read the lines before the breaks went in: compare with the lines as set instead. With
+  // fixed breaks a paragraph is set as planned when InDesign set exactly the planned lines.
+  // A paragraph that runs on into the overset text shows only its first lines: those must end at their fixed breaks.
+  // InDesign composes the overset lines its own way (they end mid-word), so their number says nothing.
+  const asPlanned = (index: number, got: number, planned: number): boolean => {
+    if (got === planned) return true;
+    try {
+      const last = story.paragraphs.item(index).characters.lastItem();
+      return asArray(last.parentTextFrames).length === 0 && !looseParagraphs(story, index, index).length;
+    } catch {
+      return false;
+    }
+  };
+  const same = new Map(planned.paragraphs.map((p) => [p.index, asPlanned(p.index, set.filter((l) => l.paragraph === p.index).length, p.plan.lines.length)]));
+  const paragraphs = planned.paragraphs.map((p) => {
+    const got = set.filter((l) => l.paragraph === p.index);
+    const visible = got.filter((l) => l.start !== undefined).length;
+    const ok = same.get(p.index)!;
+    const { mismatch: _m, ...rest } = p;
+    return { ...rest, steered: ok, visibleLines: visible, linesAsPlanned: ok ? visible : 0 };
+  });
+  const oversetLines = set.filter((l) => l.start === undefined).length;
+  const result: ApplyResult = {
+    ...planned, paragraphs, rounds: 0, teeth: 0, roundLog: [], oversetLines,
+    linesPlanned: paragraphs.reduce((n, p) => n + p.visibleLines, 0),
+    linesAsPlanned: paragraphs.reduce((n, p) => n + p.linesAsPlanned, 0),
+  };
+  for (const p of result.paragraphs) {
+    const got = set.filter((l) => l.paragraph === p.index);
+    if (!same.get(p.index)) missed++;
+    p.plan.lines.forEach((l, i) => {
+      const g = got[i];
+      const ink = g?.start !== undefined && g.end !== undefined ? g.end - g.start : undefined;
+      // A first line's start includes its indent; the plan's ink width does not.
+      const scale = l.available / Math.max(1e-6, p.plan.params.measure);
+      const lo = l.role === 'long' ? 0 : p.plan.params.flatterzone * scale;
+      lines.push({
+        paragraph: p.index, line: i, role: l.role, kind: l.kind, available: l.available,
+        band: [lo, lo + p.plan.params.band * scale],
+        precise: !!(p.plan.params.tracking.enabled && p.plan.params.tracking.mode === 'precise'),
+        target: l.available - l.targetWidth, planned: l.gap,
+        ...(ink !== undefined && got.length === p.plan.lines.length ? { actual: l.gap - (ink - l.inkWidth) } : {}),
+      });
+    });
+  }
+  Object.assign(timings, { plan: tPlan - t0, write: tWrite - tPlan, read: Date.now() - tWrite });
+  const tSave = Date.now();
+  saveState(story, live.state, port);
+  // A re-set while typing needs no signature (it reads the whole story; slider ticks compare it).
+  if (sign) live.signature = storySignature(story);
+  timings.save = Date.now() - tSave;
+  return { result, lines, missed, ms: 0, timings };
+}
+
+/** Measure, plan and write the scope's paragraphs (inside an undo step opened by the caller). */
+function previewBody(story: Any, settings: ApplySettings, scope: { from: number; to: number }, fixSettings = true, given?: StoryState, sign = true): { live: PreviewSession; report: PreviewReport } {
+  const t0 = Date.now();
+  const doc = story.parent;
+  const state: StoryState = given ?? readCurrentState(story)?.state ?? { version: 1, settings, originals: {}, storyOriginals: {}, appliedAt: '' };
+  state.settings = settings;
+  state.set ??= {};
+  for (let p = scope.from; p <= scope.to; p++) state.set[String(p)] = 1;
+  const tUnbake = Date.now();
+  unbakeScope(story, scope, state);
+  // Teeth and strips of an earlier live preview go: nothing of Flatter's stays in the document but the text.
+  removeTeeth(doc, story);
+  removeBands(doc, String(story.id));
+  const tFix = Date.now();
+  if (fixSettings) fixSettingsInPlace(story, state, scope);
+  const port = new DomPort(doc, story, controlLayer(doc));
+  port.only = scope;
+  if (state.tracking) port.baseTracking = { ...state.tracking };
+  if (state.scale) port.baseScale = { ...state.scale };
+  // A re-set while typing works on paragraphs Flatter set: their base tracking is on record.
+  if (settings.tracking?.enabled && fixSettings) port.resetLeftoverTracking();
+  const session = new FlatterSession(port);
+  const tPrep = Date.now();
+  try {
+    session.prepare(settings);
+  } finally {
+    port.dispose();
+  }
+  const live: PreviewSession = { story, port, session, state, scope, signature: '' };
+  const timings: Record<string, number> = { unbake: tFix - tUnbake, fixSettings: tPrep - tFix, prepare: Date.now() - tPrep };
+  const report = bakePreview(live, settings, timings, sign);
+  return { live, report: { ...report, ms: Date.now() - t0 } };
+}
+
+/**
+ * Preview (ADR-044): measure and plan a few paragraphs and write their line breaks into the text as fixed breaks with
+ * the "Flatter frozen" condition, like Apply to whole story; no teeth, no band strips. One undo step "Flatter: Preview".
+ */
+export function openPreview(story: Any, settings: ApplySettings, scope: { from: number; to: number }): { live: PreviewSession; report: PreviewReport } {
+  return undoableMode('Flatter: Preview', 'entire', () => previewBody(story, settings, scope), story.parent);
+}
+
+/**
+ * Re-set paragraphs after the text was edited (ADR-044, live typing): their old fixed breaks come out, they are
+ * measured and planned again and get new breaks. Merges into the edit's own undo step, so Cmd+Z takes back the edit
+ * and the re-set together. `cursor` (a story index, as before the re-set) is put back at the same place in the text.
+ */
+export function resetEdited(story: Any, settings: ApplySettings | undefined, edited: { from: number; to: number; added?: number }, cursor?: number, follow = 0): { live: PreviewSession; report: PreviewReport; cursor?: number; followed: number[] } | undefined {
+  // Only paragraphs Flatter set; a paragraph a Return split off one of them (no record yet) belongs to it too.
+  const state = readCurrentState(story, edited)?.state;
+  if (!state || !(state.baked || state.frozen)) return undefined;
+  const scope = ownedScope(state, edited, Number(story.paragraphs.length));
+  if (!scope) return undefined;
+  // The story's own settings unless told otherwise: the panel may show another story's.
+  const use = settings ?? state.settings;
+  return undoableMode('Flatter: Re-set', 'merge', () => {
+    // Where the cursor is, counted in the paragraph's text without Flatter's characters.
+    let at: { paragraph: number; offset: number } | undefined;
+    const cond = story.parent.conditions.itemByName(FROZEN_CONDITION);
+    if (cursor !== undefined) {
+      const starts = asArray(story.paragraphs.everyItem().index).map(Number);
+      const paragraph = paragraphAt(starts, cursor);
+      const start = starts[paragraph]!;
+      const flatter = cursor > start && cond.isValid ? conditionedIn(story.paragraphs.item(paragraph), cond).filter((k) => k < cursor).length : 0;
+      at = { paragraph, offset: cursor - start - flatter };
+    }
+    // The paragraphs carry Flatter's settings already (a new one from a Return inherits them).
+    const out = previewBody(story, use, scope, false, state, false);
+    // Later paragraphs Flatter set whose lines InDesign now breaks on its own (they moved next to a wrap or into a
+    // narrower column): re-set too, each on its own. They come after the cursor, so it stays where it is.
+    const followed: number[] = [];
+    if (follow > 0) {
+      const last = Number(story.paragraphs.length) - 1;
+      for (const p of looseParagraphs(story, scope.to + 1, Math.min(last, scope.to + follow))) {
+        if (!state.frozen && !state.set?.[String(p)]) continue;
+        const more = previewBody(story, use, { from: p, to: p }, false, state, false);
+        out.report.missed += more.report.missed;
+        followed.push(p);
+      }
+    }
+    let moved: number | undefined;
+    if (at) {
+      const start = Number(story.paragraphs.item(at.paragraph).index);
+      const list = out.live.session.bakeList().find((p) => p.index === at!.paragraph);
+      const inserted = (list?.breaks ?? []).filter((b) => b.at <= at!.offset).reduce((n, b) => n + (b.hyphen ? 2 : 1), 0);
+      moved = Math.min(start + at.offset + inserted, Number(story.characters.length));
+      try {
+        indesign().app.select(story.insertionPoints.item(moved));
+      } catch {
+        /* the cursor stays where InDesign put it */
+      }
+    }
+    return { ...out, followed, ...(moved !== undefined ? { cursor: moved } : {}) };
+  }, story.parent);
+}
+
+/**
+ * A slider tick on a preview: take the scope's breaks out, plan again with the new settings, write the new breaks.
+ * The first tick of a drag opens the undo step "Flatter: Adjust"; later ticks merge into it.
+ */
+export function previewUpdate(live: PreviewSession, settings: ApplySettings, firstOfDrag: boolean): PreviewReport {
+  const t0 = Date.now();
+  return undoableMode('Flatter: Adjust', firstOfDrag ? 'entire' : 'merge', () => {
+    const tUnbake = Date.now();
+    unbakeScope(live.story, live.scope, live.state);
+    const timings: Record<string, number> = { unbake: Date.now() - tUnbake };
+    const report = bakePreview(live, settings, timings);
+    return { ...report, ms: Date.now() - t0 };
+  }, live.story.parent);
+}
+
+/** App label that passes the paragraph range to LOOSE_SCRIPT. */
+const LOOSE_LABEL = 'flatter-loose-job';
+/** Paragraphs in the range with a line InDesign broke on its own (not at a fixed break, a paragraph end or overset). */
+const LOOSE_SCRIPT = [
+  `var job = eval('(' + app.extractLabel('${LOOSE_LABEL}') + ')');`,
+  'var story = app.documents.itemByID(job.doc).stories.itemByID(job.story);',
+  'var n = story.paragraphs.length;',
+  'var out = [];',
+  'for (var p = job.from; p <= job.to && p < n; p++) {',
+  '  var lines = story.paragraphs.item(p).lines;',
+  '  var ends = lines.everyItem().contents;',
+  '  if (!(ends instanceof Array)) continue;',
+  '  for (var i = 0; i < ends.length - 1; i++) {',
+  '    var c = ends[i];',
+  '    var last = c.charAt(c.length - 1);',
+  "    if (last !== '\\n' && last !== '\\r' && lines.item(i).parentTextFrames.length) { out.push(p); break; }",
+  '  }',
+  '}',
+  "out.join(',');",
+].join('\n');
+
+/**
+ * Paragraphs from `from` to `to` that InDesign set with a line Flatter did not break (ADR-044): after an edit moved
+ * them, a line that now sits next to a text wrap or in a narrower column no longer fits its fixed break. One
+ * ExtendScript call.
+ */
+export function looseParagraphs(story: Any, from: number, to: number): number[] {
+  const id = indesign();
+  const app = id.app;
+  if (to < from) return [];
+  app.insertLabel(LOOSE_LABEL, JSON.stringify({ doc: Number(story.parent.id), story: Number(story.id), from, to }));
+  let result = '';
+  try {
+    result = String(app.doScript(LOOSE_SCRIPT, id.ScriptLanguage.JAVASCRIPT, [], id.UndoModes.AUTO_UNDO, 'Flatter'));
+  } finally {
+    app.insertLabel(LOOSE_LABEL, '');
+  }
+  return result ? result.split(',').map(Number) : [];
+}
+
+/** The preview's text was edited since Flatter last wrote it. */
+export function previewIsStale(live: PreviewSession): boolean {
+  if (!live.story?.isValid) return true;
+  return storySignature(live.story) !== live.signature;
+}
+
 /** Set a story in strict alternating rag. One undo step. */
 export function applyFlatter(story: Any, settings: ApplySettings = {}, opts: { fixSettings?: boolean } = {}): ApplyReport {
   return openSession(story, settings, opts).report;
@@ -442,6 +746,12 @@ export const FROZEN_CONDITION = 'Flatter frozen';
 /** The story is frozen: its line breaks are fixed characters (see freezeFlatter). */
 export function isFrozen(story: Any): boolean {
   return !!readState(story)?.frozen;
+}
+
+/** Flatter's line breaks are in the text (a Preview or Apply to whole story): typing in it re-sets paragraphs (ADR-044). */
+export function hasFixedBreaks(story: Any): boolean {
+  const state = readState(story);
+  return !!(state?.frozen || state?.baked);
 }
 
 /**
@@ -738,7 +1048,7 @@ function unfreezeInPlace(story: Any, given?: StoryState): number {
   const state = given ?? readCurrentState(story)?.state;
   const cond = story.parent.conditions.itemByName(FROZEN_CONDITION);
   let removed = 0;
-  if (cond.isValid && state?.frozen) {
+  if (cond.isValid && (state?.frozen || state?.baked)) {
     // Tracking back to each paragraph's base first: removing characters from text split into thousands of tracking
     // ranges cost about 30 ms each, from whole paragraphs a few (2026-11-19).
     resetTrackingTo(story, state.tracking);
@@ -747,7 +1057,7 @@ function unfreezeInPlace(story: Any, given?: StoryState): number {
   }
   // The per-character fallback only for a frozen story whose GREP change removed nothing: it reads every '-' and
   // line break, and ran for every story once the condition existed in a document (2026-11-26).
-  if (cond.isValid && removed === 0 && state?.frozen) {
+  if (cond.isValid && removed === 0 && (state?.frozen || state?.baked)) {
     const text = Array.from(String(story.contents));
     for (let k = text.length - 1; k >= 0; k--) {
       if (text[k] !== '\n' && text[k] !== '-') continue;
@@ -759,8 +1069,9 @@ function unfreezeInPlace(story: Any, given?: StoryState): number {
       }
     }
   }
-  if (state?.frozen) {
+  if (state?.frozen || state?.baked) {
     delete state.frozen;
+    delete state.baked;
     story.insertLabel(STORY_LABEL, JSON.stringify(state));
   }
   return removed;
@@ -782,25 +1093,17 @@ function resetScaleTo(story: Any, base: Record<string, number> | undefined): voi
   }
 }
 
-/**
- * Remove every character of the story that carries this condition with one GREP change (the user's Find/Change GREP
- * settings are put back afterwards). Returns how many characters went, or 0 when the change did not run.
- */
-function removeByCondition(story: Any, cond: Any): number {
+/** Run a GREP find or change with these settings and put the user's Find/Change GREP settings back afterwards. */
+function withGrep<T>(cond: Any, fn: (app: Any) => T): T {
   const app = indesign().app;
   const NOTHING = indesign().NothingEnum.NOTHING;
   const saved = { find: app.findGrepPreferences.properties, change: app.changeGrepPreferences.properties };
-  const before = Number(story.characters.length);
   try {
     app.findGrepPreferences = NOTHING;
     app.changeGrepPreferences = NOTHING;
     app.findGrepPreferences.findWhat = '[\\n-]';
     app.findGrepPreferences.appliedConditions = [cond];
-    app.changeGrepPreferences.changeTo = '';
-    story.changeGrep();
-    return before - Number(story.characters.length);
-  } catch {
-    return 0;
+    return fn(app);
   } finally {
     app.findGrepPreferences = NOTHING;
     app.changeGrepPreferences = NOTHING;
@@ -813,6 +1116,35 @@ function removeByCondition(story: Any, cond: Any): number {
         }
       }
     }
+  }
+}
+
+/**
+ * Remove every character of this text (a story or a range) that carries the condition, with one GREP change. Returns
+ * how many characters went, or 0 when the change did not run.
+ */
+function removeByCondition(text: Any, cond: Any): number {
+  const before = Number(text.characters.length);
+  try {
+    return withGrep(cond, (app) => {
+      app.changeGrepPreferences.changeTo = '';
+      text.changeGrep();
+      return before - Number(text.characters.length);
+    });
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Story positions of the characters of this paragraph that carry the condition (Flatter's fixed breaks and hyphens).
+ * findGrep on a paragraph finds them all; on a range of characters it found only the first (2026-12-02).
+ */
+function conditionedIn(paragraph: Any, cond: Any): number[] {
+  try {
+    return withGrep(cond, () => asArray(paragraph.findGrep()).map((t: Any) => Number(t.index)));
+  } catch {
+    return [];
   }
 }
 

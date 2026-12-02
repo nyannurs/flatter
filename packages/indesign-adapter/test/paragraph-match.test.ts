@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alignPrints, paragraphAt, paragraphPrint, remapByParagraph } from '../src/index.ts';
+import { alignPrints, ownedScope, pairEdited, paragraphAt, paragraphPrint, remapByParagraph } from '../src/index.ts';
 
 const P = Array.from({ length: 30 }, (_, k) => `Absatz ${k}: Ein guter Flattersatz entsteht nicht von selbst, Nummer ${k}.`);
 
@@ -79,5 +79,44 @@ describe('alignPrints with repeated fingerprints', () => {
   it('prefers an anchor confirmed by the next paragraph over a repeated line', () => {
     const map = alignPrints(['A', '* * *', 'B', '* * *', 'C'], ['* * *', 'B', '* * *', 'C']);
     expect([...map.entries()]).toEqual([[1, 0], [2, 1], [3, 2], [4, 3]]);
+  });
+});
+
+describe('live typing (ADR-044)', () => {
+  it('pairs an edited paragraph whose start changed by position, only inside the edited range', () => {
+    const stored = ['Alpha one', 'Beta two', 'Gamma three', 'Delta four'];
+    const now = ['Alpha one', 'NEW Beta two', 'NEW Gamma three', 'Delta four'];
+    const map = alignPrints(stored, now);
+    expect(map.has(1)).toBe(false);
+    pairEdited(map, { from: 1, to: 1 }, stored.length);
+    expect(map.get(1)).toBe(1);
+    // Paragraph 2 changed too, but the panel did not see an edit there: left out (ADR-033).
+    expect(map.has(2)).toBe(false);
+  });
+
+  it('does not pair a new paragraph with a stored one that was found again', () => {
+    const stored = ['Alpha one', 'Beta two', 'Gamma three'];
+    const now = ['Alpha one', 'Beta two', 'split off', 'Gamma three'];
+    const map = alignPrints(stored, now);
+    pairEdited(map, { from: 1, to: 2 }, stored.length);
+    expect([...map.entries()].sort()).toEqual([[0, 0], [1, 1], [2, 3]]);
+  });
+
+  it('re-sets only paragraphs Flatter set; one split off by a Return inherits its neighbour', () => {
+    const rec = { set: { 2: 1, 3: 1 } as Record<string, number>, originals: { 2: { hyphenation: true } } as Record<string, Record<string, unknown>>, tracking: { 2: 5 } as Record<string, number> };
+    expect(ownedScope(rec, { from: 5, to: 5 }, 10)).toBeUndefined();
+    // Typing in paragraph 4, next to a set one, without a Return: left alone.
+    expect(ownedScope(rec, { from: 4, to: 4 }, 10)).toBeUndefined();
+    expect(ownedScope(rec, { from: 3, to: 4 }, 10)).toEqual({ from: 3, to: 3 });
+    // A Return split paragraph 2: the new paragraph 3 (old 3 is now 4 and kept its record by fingerprint).
+    const split = { set: { 2: 1, 4: 1 } as Record<string, number>, originals: { 2: { hyphenation: true } } as Record<string, Record<string, unknown>>, tracking: { 2: 5 } as Record<string, number> };
+    expect(ownedScope(split, { from: 2, to: 3, added: 1 }, 10)).toEqual({ from: 2, to: 3 });
+    expect(split.set['3']).toBe(1);
+    expect(split.originals['3']).toEqual({ hyphenation: true });
+    expect(split.tracking['3']).toBe(5);
+  });
+
+  it('treats every paragraph of a story frozen whole as Flatter\'s', () => {
+    expect(ownedScope({ frozen: { at: '' }, originals: {} }, { from: 7, to: 8 }, 8)).toEqual({ from: 7, to: 7 });
   });
 });

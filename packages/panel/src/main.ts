@@ -1,22 +1,24 @@
 /**
- * Flatter panel (plan §6.3, §6.4). Live loop: slider input → debounce → plan
- * on cached measurements → move teeth (one undo step per drag); after a pause,
- * read back and verify.
+ * Flatter panel (plan §6.3, §6.4). Live loop: slider input → debounce → plan on cached measurements → write the
+ * previewed paragraphs' line breaks into the text (ADR-044; one undo step per drag).
  */
 import { senseMultiplier, type Violation } from '@flatter/core';
 import {
   clearMeasureCache,
-  liveUpdate,
-  liveVerify,
-  openSession,
+  openPreview,
+  previewUpdate,
   removeFlatter,
   storedSettings,
   storyLanguage,
   knownHyphenLanguage,
   startWholeStory,
   unfreezeFlatter,
-  liveIsStale,
+  previewIsStale,
   isFrozen,
+  hasFixedBreaks,
+  resetEdited,
+  keepBench,
+  closeKeptBench,
   selfCheck,
   compatibilityAlarms,
   steeringFailed,
@@ -27,7 +29,8 @@ import {
   type SelfCheckResult,
   type ApplyResult,
   type ApplySettings,
-  type LiveSession,
+  type PreviewSession,
+  type PreviewLine,
   type WholeStoryJob,
 } from '@flatter/indesign-adapter';
 import { startDevChannel } from './dev.ts';
@@ -42,7 +45,15 @@ const indesign = require('indesign');
 const app = indesign.app;
 
 const DEBOUNCE_MS = 30;
-const VERIFY_AFTER_MS = 250;
+/** A slider that rests this long ends the drag: the next move opens a new undo step. */
+const DRAG_ENDS_AFTER_MS = 250;
+/** Live typing (ADR-044): how often the watched story's length is checked, the pause that ends typing, and how long the
+ * measuring bench stays open without typing. */
+const WATCH_MS = 100;
+const TYPING_PAUSE_MS = 330;
+const BENCH_IDLE_MS = 30000;
+/** Paragraphs after an edited one that are checked for lines InDesign broke on its own. */
+const LOOSE_AHEAD = 40;
 
 const $ = (id: string): Any => document.getElementById(id);
 const num = (id: string) => Number($(id).value);
@@ -55,7 +66,9 @@ interface PanelState {
   /** The target story's measure and type size, for the rag depth in ems. */
   em?: { measure: number; size: number };
   emStory?: number;
-  live?: LiveSession;
+  live?: PreviewSession;
+  /** The previewed lines as set, for the line-end diagram. */
+  lines?: PreviewLine[];
   /** Apply runs (synchronously, can take seconds on long stories); ticks wait for it. */
   busy: boolean;
   /** Input arrived while busy: run one more tick afterwards. */
@@ -74,8 +87,6 @@ interface PanelState {
   showDetails?: boolean;
   /** Aesthetic (strict long/short) or functional rag (ADR-021). */
   style: 'aesthetic' | 'functional';
-  /** The last tick was a draft (no word spaces): verify applies the full settings first. */
-  draft?: boolean;
   /** What produced the latest result (for the alarm details). */
   lastAction: string;
   /** Steering failed and the story was measured again automatically; the first failure, for the alarm. */
@@ -90,6 +101,26 @@ interface PanelState {
   cancelWhole?: boolean;
   /** Time of the last result, for redrawing the report. */
   lastMs?: number;
+  /** The story whose text carries Flatter's line breaks, watched for typing (ADR-044). */
+  watch?: Watch;
+}
+
+interface Watch {
+  story: Any;
+  storyId: number;
+  timer?: ReturnType<typeof setTimeout>;
+  /** Story length and paragraph count after Flatter last wrote it (or after an undo). */
+  length: number;
+  paragraphs: number;
+  /** Lowest and highest cursor positions seen while typing since the last re-set. */
+  min?: number;
+  max?: number;
+  /** Last change seen; undefined when there is nothing to re-set. */
+  changedAt?: number;
+  lastActivity: number;
+  benchOpen: boolean;
+  /** The last re-sets, for the dev test. */
+  log: { ms: number; paragraphs: string; loose: number; missed: number; timings?: Record<string, number> }[];
 }
 const state: PanelState = { dragging: false, busy: false, pending: false, style: 'aesthetic', lastAction: '' };
 
@@ -101,7 +132,6 @@ function stopLive(): void {
   state.verifyTimer = undefined;
   state.pending = false;
   state.dragging = false;
-  state.draft = false;
 }
 
 /** Forget the live session: after Apply to whole story, Remove, Cancel or a failure, it no longer matches the document. */
@@ -287,6 +317,7 @@ function unfreeze(): void {
   const story = targetStory();
   if (!story || state.busy || !isFrozen(story)) return;
   try {
+    stopWatching();
     const n = unfreezeFlatter(story);
     updateUnfreezeButton(story);
     state.live = undefined;
@@ -523,6 +554,7 @@ function renderResult(r: ApplyResult, ms?: number, act = true): void {
       (state.lastTickMs !== undefined ? ` Last slider tick ${seconds(state.lastTickMs)}.` : ''),
   );
   const parts: string[] = [];
+  if (state.lines?.length && checked('showBands')) parts.push(lineDiagram(state.lines));
   if (problems.length) parts.push(`<sp-detail>PROBLEMS (${problems.length})</sp-detail>`, ...problems);
   if (hidden) parts.push(`<sp-body size="XS" class="dim">${hidden} more in overset lines (not visible, not listed).</sp-body>`);
   if (notes.length) {
@@ -554,6 +586,42 @@ function renderResult(r: ApplyResult, ms?: number, act = true): void {
       `${alarms.join('\n')}\n\nlines as planned ${r.linesAsPlanned}/${r.linesPlanned}, probe check ${r.probeCheck.empty}/${r.probeCheck.checked} empty, paragraphs ${r.paragraphs.length}\n${diagnosis(r)}${before}`,
     );
   }
+}
+
+/**
+ * The previewed lines' ends against their edges (ADR-044): one row per line, the right edge of the measure on the right.
+ * The bar ends where InDesign set the line, the tick marks its target; green within 0.1 pt, amber within 0.5 pt.
+ * Above it, how many lines land and the worst miss, measured from InDesign's own positions.
+ */
+function lineDiagram(lines: readonly PreviewLine[]): string {
+  const rag = lines.filter((l) => l.kind === 'band');
+  if (!rag.length) return '';
+  const precise = rag.some((l) => l.precise);
+  // Precise: the distance from the target. Otherwise: the distance outside the band (0 inside).
+  const miss = (l: PreviewLine) => {
+    if (l.actual === undefined) return Infinity;
+    if (precise) return Math.abs(l.actual - l.target);
+    return l.actual < l.band[0] ? l.band[0] - l.actual : l.actual > l.band[1] ? l.actual - l.band[1] : 0;
+  };
+  const landed = rag.filter((l) => miss(l) <= 0.1).length;
+  const worst = Math.max(...rag.map(miss));
+  // Distance from the edge shown: a little more than the deepest band, target or line end.
+  const span = Math.max(...rag.map((l) => Math.max(l.band[1], l.target, l.actual ?? 0))) * 1.15 + 1;
+  const at = (gap: number) => Math.max(0, Math.min(100, (1 - gap / span) * 100));
+  const rows = rag.map((l) => {
+    const m = miss(l);
+    const cls = m <= 0.1 ? 'ok' : m <= 0.5 ? 'near' : 'off';
+    const end = l.actual === undefined ? 0 : at(l.actual);
+    const zone = `<div class="dl-band" style="left: ${at(l.band[1]).toFixed(2)}%; width: ${(at(l.band[0]) - at(l.band[1])).toFixed(2)}%"></div>`;
+    const tick = precise ? `<div class="dl-target" style="left: ${at(l.target).toFixed(2)}%"></div>` : '';
+    const tip = l.actual === undefined ? 'overset' : precise ? `${m.toFixed(2)} pt from its edge` : m > 0 ? `${m.toFixed(1)} pt outside its band` : 'inside its band';
+    return `<div class="dl-row" title="¶${l.paragraph + 1} line ${l.line + 1}: ${tip}">${zone}<div class="dl-bar ${cls}" style="width: ${end.toFixed(2)}%"></div>${tick}</div>`;
+  });
+  const fin = Number.isFinite(worst);
+  const text = precise
+    ? `Line ends: ${landed} of ${rag.length} within 0.1 pt of their edge · ${fin ? `worst ${worst < 0.01 ? '0.00' : worst.toFixed(2)} pt` : 'some lines overset'}`
+    : `Line ends: ${landed} of ${rag.length} inside their band${fin && worst > 0.1 ? ` · worst ${worst.toFixed(1)} pt outside` : ''} · Align line ends exactly puts them on the edge`;
+  return `<sp-body size="XS" class="dim">${text}</sp-body><div class="dl">${rows.join('')}</div>`;
 }
 
 /** What happened, for the alarm details: the action, the story, the first line that differs, the settings. */
@@ -759,12 +827,8 @@ function apply(action = 'Preview', fresh = false): void {
     setStatus('Select a text frame first.', 'bad');
     return;
   }
-  if (isFrozen(story)) {
-    setStatus(FROZEN_HINT, 'bad', 'Press Unfreeze to change the rag.');
-    return;
-  }
   if (state.busy) return;
-  // A drag or verify of the previous session must not run on the new one.
+  // A drag of the previous session must not run on the new one.
   stopLive();
   state.busy = true;
   state.failed = undefined;
@@ -774,18 +838,23 @@ function apply(action = 'Preview', fresh = false): void {
   const scope = fresh ? selectionScope(story) : workingScope(story);
   setTimeout(() => {
     try {
-      const { live, report } = openSession(story, settingsFromUI(), { paragraphs: scope });
+      // Live typing follows (ADR-044): its first re-set reuses this measuring bench instead of building one.
+      keepBench(story.parent);
+      const { live, report } = openPreview(story, settingsFromUI(), scope);
       state.lastAction = action;
       state.live = live;
+      state.lines = report.lines;
       state.storyId = story.id;
       state.scope = scopeKey(scope);
       state.preview = { storyId: story.id, ...scope };
-      render(report, report.ms);
+      render(report.result, report.ms);
       updateUnfreezeButton(story);
       showTarget(story);
+      watchStory(story);
     } catch (e) {
       state.live = undefined;
       state.failed = { storyId: story.id };
+      if (!state.watch) keepBench(undefined);
       fail(e);
     } finally {
       idle();
@@ -903,6 +972,7 @@ function applyWhole(): void {
     try {
       updateUnfreezeButton(story);
       showTarget(story);
+      watchStory(story);
     } catch {
       /* the story is gone (document closed, frames deleted) */
     }
@@ -949,6 +1019,7 @@ function applyWhole(): void {
   // Let the panel paint the bar before the first (longest) step starts.
   setTimeout(() => {
     try {
+      keepBench(story.parent);
       state.job = startWholeStory(story, settings);
     } catch (e) {
       forgetSession();
@@ -970,6 +1041,7 @@ function remove(): void {
   // A slider tick or verify still waiting would set the rag again right after it was removed.
   stopLive();
   try {
+    stopWatching();
     const r = removeFlatter(story);
     forgetSession();
     updateUnfreezeButton(story);
@@ -996,79 +1068,44 @@ function tick(): void {
     state.pending = true;
     return;
   }
-  // After a failed Apply, sliders do not retry (each retry would freeze InDesign again).
+  // After a failed Preview, sliders do not retry (each retry would freeze InDesign again).
   if (state.failed && state.failed.storyId === story.id) return;
-  if (isFrozen(story)) {
-    setStatus(FROZEN_HINT, 'bad', 'Press Unfreeze to change the rag.');
-    return;
-  }
   try {
     if (!state.live || state.storyId !== story.id || !state.live.story.isValid || state.scope !== scopeKey(workingScope(story))) {
       apply(state.live && state.storyId === story.id ? 'slider on another selection' : 'slider on a new story');
       return;
     }
-    if (liveIsStale(state.live)) {
-      // The text or its formatting changed since Flatter measured it: measure again first.
+    if (previewIsStale(state.live)) {
+      // The text or its formatting changed since Flatter wrote it: measure again first.
       state.live = undefined;
       apply('re-measure after an edit (slider)');
       return;
     }
     const t0 = Date.now();
-    const settings = settingsFromUI();
-    // While a slider moves, word spaces wait: they are applied once the slider stops (see verify).
-    const draft = !!settings.tracking?.enabled && ((settings.wordSpaceShare ?? 0) > 0 || (settings.tracking.glyphScaleMax ?? 0) > 0);
-    liveUpdate(state.live, draft ? { ...settings, draft: true } : settings, !state.dragging);
-    state.draft = draft;
+    const report = previewUpdate(state.live, settingsFromUI(), !state.dragging);
+    // Flatter's own writes are not typing.
+    if (state.watch) resetBaseline(state.watch);
     state.dragging = true;
     state.lastTickMs = Date.now() - t0;
+    state.lastAction = 'slider';
+    state.lines = report.lines;
+    render(report.result, state.lastTickMs);
     if (state.verifyTimer) clearTimeout(state.verifyTimer);
-    state.verifyTimer = setTimeout(verify, VERIFY_AFTER_MS);
+    state.verifyTimer = setTimeout(() => {
+      state.dragging = false;
+    }, DRAG_ENDS_AFTER_MS);
   } catch (e) {
-    // For example after Cmd+Z took back the teeth: the session no longer matches the document (2026-11-26, audit).
+    // For example after Cmd+Z took back the preview: the session no longer matches the document.
     sessionFailed(story, e);
   }
 }
 
-/** A slider move or verify failed: forget the session and stop retrying on this story until Preview is pressed. */
+/** A slider move failed: forget the session and stop retrying on this story until Preview is pressed. */
 function sessionFailed(story: Any, e: unknown): void {
   stopLive();
   state.live = undefined;
   state.failed = { storyId: Number(story?.id) };
   fail(e);
-}
-
-function verify(): void {
-  if (!state.live) return;
-  if (liveIsStale(state.live)) {
-    state.live = undefined;
-    apply('re-measure after an edit (verify)');
-    return;
-  }
-  if (state.draft) {
-    // Show that something is happening, then set the word spaces (about a second in a long story).
-    setStatus('Setting word spaces…', '', '');
-    setTimeout(() => {
-      if (!state.live || state.busy) return;
-      try {
-        if (state.draft) liveUpdate(state.live, settingsFromUI(), false);
-        state.draft = false;
-      } catch (e) {
-        sessionFailed(state.live?.story, e);
-        return;
-      }
-      verify();
-    }, 20);
-    return;
-  }
-  try {
-    const t0 = Date.now();
-    const r = liveVerify(state.live);
-    state.lastAction = 'slider';
-    state.dragging = false;
-    render(r, Date.now() - t0);
-  } catch (e) {
-    sessionFailed(state.live?.story, e);
-  }
 }
 
 /** The first few words of a story (reads only its start: the whole text of a long story on every selection is slow). */
@@ -1099,6 +1136,143 @@ function showTarget(story: Any): void {
   showEstimate(story);
 }
 
+// --- Live typing (ADR-044) ---------------------------------------------------------------------
+
+/** Dev channel only: a cursor position for a hidden document (it has no selection). */
+let devCursor: number | undefined;
+
+/** The cursor's story index when it is in this story. */
+function cursorIn(story: Any): number | undefined {
+  if (devStory?.isValid) return devCursor;
+  try {
+    const sel = app.selection;
+    const first = Array.isArray(sel) ? sel[0] : sel?.[0];
+    if (!first || Number(first.parentStory?.id) !== Number(story.id)) return undefined;
+    const index = Number(first.index);
+    return Number.isFinite(index) ? index : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Watch a story whose text carries Flatter's line breaks; anything else stops watching. */
+function watchStory(story: Any | undefined): void {
+  if (story && state.watch?.storyId === Number(story.id)) {
+    resetBaseline(state.watch);
+    return;
+  }
+  // The bench stays for a story of the same document (keepBench closes it for another document).
+  stopWatching(true);
+  try {
+    if (!story?.isValid || !hasFixedBreaks(story)) {
+      // Nothing to watch: a bench kept for it (Preview failed, Apply to whole story cancelled) closes.
+      keepBench(undefined);
+      return;
+    }
+    keepBench(story.parent);
+    state.watch = { story, storyId: Number(story.id), length: 0, paragraphs: 0, lastActivity: Date.now(), benchOpen: true, log: [] };
+    resetBaseline(state.watch);
+    state.watch.timer = setTimeout(pollTyping, WATCH_MS);
+  } catch {
+    stopWatching();
+    keepBench(undefined);
+  }
+}
+
+function stopWatching(keepTheBench = false): void {
+  if (!state.watch) return;
+  clearTimeout(state.watch.timer);
+  state.watch = undefined;
+  if (!keepTheBench) keepBench(undefined);
+}
+
+/** The story as Flatter left it: nothing to re-set. */
+function resetBaseline(w: Watch): void {
+  w.length = Number(w.story.length);
+  w.paragraphs = Number(w.story.paragraphs.length);
+  w.min = w.max = w.changedAt = undefined;
+}
+
+function pollTyping(): void {
+  const w = state.watch;
+  if (!w) return;
+  w.timer = setTimeout(pollTyping, WATCH_MS);
+  if (state.busy || state.job) return;
+  const now = Date.now();
+  try {
+    if (!w.story.isValid) return stopWatching();
+    const length = Number(w.story.length);
+    if (length !== w.length) {
+      w.length = length;
+      w.lastActivity = now;
+      // Cmd+Z or Redo brought back text Flatter had already set: nothing to do (typing empties the redo list).
+      let undone = false;
+      try {
+        undone = String(w.story.parent.redoName) !== '';
+      } catch {
+        /* no document */
+      }
+      if (undone) {
+        resetBaseline(w);
+        return;
+      }
+      const at = cursorIn(w.story);
+      if (at !== undefined) {
+        w.min = Math.min(w.min ?? at, at);
+        w.max = Math.max(w.max ?? at, at);
+      }
+      w.changedAt = now;
+      return;
+    }
+    if (w.changedAt !== undefined && now - w.changedAt >= TYPING_PAUSE_MS) resetTyped(w);
+    else if (w.changedAt === undefined && w.benchOpen && now - w.lastActivity > BENCH_IDLE_MS) {
+      closeKeptBench();
+      w.benchOpen = false;
+    }
+  } catch {
+    /* the document is closing; the next poll stops */
+  }
+}
+
+/** The pause after typing: re-set the edited paragraphs, then later ones whose lines InDesign broke on its own. */
+function resetTyped(w: Watch): void {
+  const story = w.story;
+  const t0 = Date.now();
+  state.busy = true;
+  w.benchOpen = true;
+  try {
+    const cursor = cursorIn(story);
+    const starts = asArray(story.paragraphs.everyItem().index).map(Number);
+    const added = starts.length - w.paragraphs;
+    const length = Number(story.length);
+    const at = (i: number | undefined) => (i === undefined ? undefined : paragraphAt(starts, Math.max(0, Math.min(length, i))));
+    const marks = [at(w.min), at(w.max), at(cursor)].filter((p): p is number => p !== undefined);
+    if (!marks.length) return;
+    // A Return splits a paragraph: the one before the cursor's is edited too.
+    const from = Math.max(0, Math.min(...marks) - Math.max(0, added));
+    const to = Math.max(...marks);
+    const r = resetEdited(story, undefined, { from, to, added }, cursor, LOOSE_AHEAD);
+    if (!r) return;
+    if (devStory?.isValid && r.cursor !== undefined) devCursor = r.cursor;
+    const loose = r.followed.length;
+    const ms = Date.now() - t0;
+    state.lines = r.report.lines;
+    w.log.push({ ms, paragraphs: scopeText(r.live.scope), loose, missed: r.report.missed, timings: r.report.timings, ...(devStory?.isValid ? { detail: r.report.result.paragraphs.map((p) => ({ p: p.index, planned: p.plan.lines.length, steered: p.steered, set: asArray(story.paragraphs.item(p.index).lines.everyItem().contents).map((c: Any) => String(c).slice(-6)).join('|') })) } : {}) });
+    if (w.log.length > 20) w.log.shift();
+    const more = loose ? `, then ${loose} later ${loose === 1 ? 'paragraph' : 'paragraphs'}` : '';
+    setStatus('Re-set after typing', r.report.missed ? 'bad' : 'ok', `${scopeText(r.live.scope)}${more} in ${ms} ms. Cmd+Z takes back the typing and the re-set.`);
+  } catch (e) {
+    fail(e);
+  } finally {
+    try {
+      resetBaseline(w);
+    } catch {
+      /* the story is gone */
+    }
+    idle();
+  }
+}
+
 function onSelectionChanged(): void {
   // Flatter's own hidden measuring document opens and closes while it works.
   if (state.busy) return;
@@ -1118,6 +1292,7 @@ function onSelectionChanged(): void {
   showTarget(story);
   showLanguage(story);
   updateUnfreezeButton(story);
+  if (state.watch?.storyId !== Number(story.id)) watchStory(story);
   if (state.storyId !== story.id) {
     state.live = undefined;
     state.failed = undefined;
@@ -1126,7 +1301,7 @@ function onSelectionChanged(): void {
     const stored = storedSettings(story);
     if (stored && isFrozen(story)) {
       settingsToUI(stored);
-      setStatus(FROZEN_HINT, '', 'Press Unfreeze to change the rag.');
+      setStatus(FROZEN_HINT, '', 'Preview re-sets a few paragraphs; Unfreeze takes the fixed line breaks out.');
     } else if (stored) {
       settingsToUI(stored);
       setStatus('Flatter is on this story.', '', 'Press Preview to adjust it.');
@@ -1223,6 +1398,11 @@ function init(): void {
       runSelfCheck,
       showAlarm,
       alarmState,
+      typed: (cursor: number | undefined) => {
+        devCursor = cursor;
+      },
+      watchInfo: () => ({ cursor: devCursor, watching: !!state.watch, storyId: state.watch?.storyId, log: state.watch?.log ?? [], benchOpen: state.watch?.benchOpen, status: String($('status')?.textContent ?? '') }),
+      applyWhole,
       ui: (cmd: Any) => {
         if (cmd.glyph !== undefined) $('glyphMax').value = Number(cmd.glyph);
         if (cmd.tracking !== undefined) $('tracking').checked = !!cmd.tracking;
@@ -1260,7 +1440,12 @@ function init(): void {
         state.recovery = undefined;
       },
       apply: () => apply(),
-      verify: () => verify(),
+      verify: () => tick(),
+      slide: (zone: number) => {
+        $('zone').value = zone;
+        onInput();
+      },
+      tickInfo: () => ({ lastTickMs: state.lastTickMs, report: String($('report').innerHTML), status: String($('status').textContent), meta: String($('meta').textContent) }),
       busy: () => state.busy,
       result: () => (state.lastResult ? { asPlanned: `${state.lastResult.linesAsPlanned}/${state.lastResult.linesPlanned}`, action: state.lastAction, meta: String($('meta').textContent ?? '') } : undefined),
     });

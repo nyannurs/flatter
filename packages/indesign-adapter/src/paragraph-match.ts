@@ -94,3 +94,66 @@ export function paragraphAt(starts: readonly number[], index: number): number {
   }
   return Math.max(0, lo);
 }
+
+/** The parts of Flatter's story record that say which paragraphs it set (StoryState in dom.ts). */
+export interface OwnedRecord {
+  frozen?: unknown;
+  set?: Record<string, number>;
+  originals: Record<string, Record<string, unknown>>;
+  tracking?: Record<string, number>;
+  scale?: Record<string, number>;
+}
+
+/**
+ * Live typing (ADR-044): the panel saw the designer type in these paragraphs, so one whose start was edited is the
+ * stored paragraph at the same distance from the last paragraph found again before it, if that one was not found
+ * either. Edits Flatter did not see stay with ADR-033 (left out, not guessed).
+ */
+export function pairEdited(map: Map<number, number>, edited: { from: number; to: number }, stored: number): void {
+  const taken = new Set(map.keys());
+  const found = new Set(map.values());
+  const pairs = [...map.entries()].sort((a, b) => a[1] - b[1]);
+  for (let j = edited.from; j <= edited.to; j++) {
+    if (found.has(j)) continue;
+    let before: [number, number] = [-1, -1];
+    for (const pair of pairs) if (pair[1] < j) before = pair;
+    const i = before[0] + (j - before[1]);
+    if (i < 0 || i >= stored || taken.has(i)) continue;
+    map.set(i, j);
+    taken.add(i);
+    found.add(j);
+  }
+}
+
+/**
+ * The edited paragraphs Flatter set, as one range (undefined: none). A frozen story is Flatter's throughout. When
+ * paragraphs were added (a Return), one without a record next to one with a record was split off it: it is Flatter's
+ * too and inherits the neighbour's original settings, so Remove restores it as well.
+ */
+export function ownedScope(state: OwnedRecord, edited: { from: number; to: number; added?: number }, paragraphs: number): { from: number; to: number } | undefined {
+  const from = Math.max(0, edited.from);
+  const to = Math.min(paragraphs - 1, edited.to);
+  if (to < from) return undefined;
+  if (state.frozen && !state.set) return { from, to };
+  const set = (state.set ??= {});
+  const owned: number[] = [];
+  for (let p = from; p <= to; p++) {
+    if (set[String(p)] || state.frozen) {
+      owned.push(p);
+      continue;
+    }
+    // Only when paragraphs were added: typing in an unset paragraph next to a set one leaves it alone.
+    const neighbour = !edited.added ? undefined : set[String(p - 1)] ? p - 1 : set[String(p + 1)] ? p + 1 : undefined;
+    if (neighbour === undefined) continue;
+    owned.push(p);
+    set[String(p)] = 1;
+    const o = state.originals[String(neighbour)];
+    if (o && !state.originals[String(p)]) state.originals[String(p)] = { ...o };
+    const t = state.tracking?.[String(neighbour)];
+    if (t !== undefined && state.tracking && state.tracking[String(p)] === undefined) state.tracking[String(p)] = t;
+    const v = state.scale?.[String(neighbour)];
+    if (v !== undefined && state.scale && state.scale[String(p)] === undefined) state.scale[String(p)] = v;
+  }
+  return owned.length ? { from: owned[0]!, to: owned[owned.length - 1]! } : undefined;
+}
+

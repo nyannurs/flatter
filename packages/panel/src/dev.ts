@@ -7,9 +7,11 @@
  * re-measure when the lines no longer match the measurements), { "cmd": "bench", "kind": "micro" | "apply", "n": 200,
  * "mode": "inline" | "fn" | "string" | "file", "file": "/path/i41-speed.idjs" } (speed: the same work run in the panel, through
  * doScript with a function, or as a separate script), { "cmd": "ui", "glyph": 2, "save": "name", "load": "name",
- * "delete": true } (the panel's settings, labels and presets; optional actions on them).
+ * "delete": true } (the panel's settings, labels and presets; optional actions on them), { "cmd": "preview", "ticks": 10 }
+ * (Preview with fixed breaks and slider ticks), { "cmd": "typing", "whole": false } (live typing after Preview, or after
+ * Apply to whole story).
  */
-import { liveUpdate, liveVerify, openSession, removeFlatter } from '@flatter/indesign-adapter';
+import { DomPort, keptBenchState, liveUpdate, liveVerify, openSession, removeFlatter } from '@flatter/indesign-adapter';
 import { runBench, type BenchConfig } from './bench.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -39,6 +41,14 @@ export interface DevHooks {
   result: () => unknown;
   /** The new controls (2026-12-02): settings as the panel reads them, labels, presets; optional preset actions. */
   ui: (cmd: Any) => unknown;
+  /** Move the Rag zone slider as a drag does (value, then the input event). */
+  slide: (zone: number) => void;
+  /** The last slider tick's time and the report as drawn. */
+  tickInfo: () => { lastTickMs?: number; report: string; status: string; meta: string };
+  /** Live typing (ADR-044): where the cursor is after a simulated keystroke (a hidden document has no selection). */
+  typed: (cursor: number | undefined) => void;
+  watchInfo: () => { cursor?: number; watching: boolean; storyId?: number; log: { ms: number; paragraphs: string; loose: number; missed: number; timings?: Record<string, number> }[]; benchOpen?: boolean; status: string };
+  applyWhole: () => void;
 }
 
 export function startDevChannel(hooks?: DevHooks): void {
@@ -63,6 +73,8 @@ export function startDevChannel(hooks?: DevHooks): void {
       else if (cmd.cmd === 'recovery' && hooks) result = await recovery(hooks);
       else if (cmd.cmd === 'bench') result = bench(cmd);
       else if (cmd.cmd === 'ui' && hooks) result = hooks.ui(cmd);
+      else if (cmd.cmd === 'preview' && hooks) result = await previewTest(hooks, Number(cmd.ticks ?? 10));
+      else if (cmd.cmd === 'typing' && hooks) result = await typingTest(hooks, !!cmd.whole);
       else result = { error: `unknown command ${cmd.cmd}` };
     } catch (e) {
       result = { error: String(e), stack: String((e as Error)?.stack ?? '') };
@@ -183,6 +195,55 @@ async function recovery(hooks: DevHooks): Promise<unknown> {
 }
 
 /**
+ * Preview with fixed line breaks in the panel (ADR-044): Preview on a hidden throwaway story, then Rag zone slider
+ * moves, each a tick of the live loop. Reports the panel's own tick times, whether the document holds any object
+ * (teeth, strips) and the line-end diagram. Hidden throwaway document.
+ */
+async function previewTest(hooks: DevHooks, ticks: number): Promise<unknown> {
+  const id = require('indesign');
+  const doc = id.app.documents.add({ showingWindow: false });
+  const idle = async () => {
+    for (let k = 0; k < 400 && hooks.busy(); k++) await new Promise<void>((r) => setTimeout(r, 50));
+    await new Promise<void>((r) => setTimeout(r, 120));
+  };
+  try {
+    doc.viewPreferences.properties = { horizontalMeasurementUnits: id.MeasurementUnits.POINTS, verticalMeasurementUnits: id.MeasurementUnits.POINTS };
+    const frame = doc.pages.item(0).textFrames.add({ geometricBounds: [40, 40, 760, 300] });
+    frame.contents = [...TEXT, ...TEXT].join('\r');
+    const story = frame.parentStory;
+    story.texts.item(0).properties = { appliedFont: 'Minion Pro\tRegular', pointSize: 10, leading: 13, appliedLanguage: 'German: 2006 Reform' };
+    const original = String(story.contents);
+    hooks.setTarget(story);
+    const t0 = Date.now();
+    hooks.apply();
+    await idle();
+    const previewMs = Date.now() - t0;
+    const first = hooks.tickInfo();
+    const tickMs: number[] = [];
+    for (let k = 0; k < ticks; k++) {
+      hooks.slide(14 + (k % 6));
+      await idle();
+      tickMs.push(hooks.tickInfo().lastTickMs ?? -1);
+    }
+    const last = hooks.tickInfo();
+    const objects = Number(doc.pageItems.length) - 1;
+    const breaks = Array.from(String(story.contents)).filter((c) => c === '\n').length;
+    removeFlatter(story);
+    const restored = String(story.contents) === original;
+    return {
+      pass: objects === 0 && breaks > 0 && restored && /Line ends:/.test(last.report),
+      previewMs, tickMs, objects, breaks, restored,
+      status: last.status, meta: last.meta,
+      diagram: (/Line ends:[^<]*/.exec(last.report) ?? [''])[0],
+      firstDiagram: (/Line ends:[^<]*/.exec(first.report) ?? [''])[0],
+    };
+  } finally {
+    hooks.setTarget(undefined);
+    doc.close(id.SaveOptions.NO);
+  }
+}
+
+/**
  * The same benchmark run four ways (2026-11-18): inline in the panel; through app.doScript with a function (how Flatter
  * runs today); and as a separate script through app.doScript, either its file or its text, which Adobe staff say runs
  * to completion with priority instead of time-shared.
@@ -225,4 +286,100 @@ function bench(cmd: { kind?: BenchConfig['kind']; n?: number; mode?: string; fil
     result = { tiny: time(tiny, 5), kb100: time(pad(100), 3), mb1: time(pad(1024), 2) };
   } else return { error: `unknown mode ${mode}` };
   return { mode, wallMs: Date.now() - t0, result };
+}
+
+/**
+ * Live typing (ADR-044) in the loaded panel: Preview (or Apply to whole story), then keystrokes in a hidden document;
+ * the panel's own watcher must re-set the edited paragraph after the pause. Measures the re-sets and what watching
+ * costs while nothing is typed.
+ */
+/** Time spent per DomPort method while `on` (dev test profiles). */
+function profilePort(): { on: boolean; times: Record<string, number> } {
+  const prof = { on: false, times: {} as Record<string, number> };
+  const proto = DomPort.prototype as unknown as Record<string, (...a: unknown[]) => unknown>;
+  for (const name of Object.getOwnPropertyNames(proto)) {
+    const orig = proto[name];
+    if (name === 'constructor' || typeof orig !== 'function' || (orig as Any).__profiled) continue;
+    const wrapped = function (this: unknown, ...a: unknown[]) {
+      if (!prof.on) return orig.apply(this, a);
+      const t = Date.now();
+      try {
+        return orig.apply(this, a);
+      } finally {
+        prof.times[name] = (prof.times[name] ?? 0) + Date.now() - t;
+      }
+    };
+    (wrapped as Any).__profiled = true;
+    proto[name] = wrapped;
+  }
+  return prof;
+}
+
+async function typingTest(hooks: DevHooks, whole: boolean): Promise<unknown> {
+  const prof = profilePort();
+  const id = require('indesign');
+  const doc = id.app.documents.add({ showingWindow: false });
+  const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const idle = async () => {
+    for (let k = 0; k < 600 && hooks.busy(); k++) await wait(50);
+    await wait(120);
+  };
+  try {
+    doc.viewPreferences.properties = { horizontalMeasurementUnits: id.MeasurementUnits.POINTS, verticalMeasurementUnits: id.MeasurementUnits.POINTS };
+    const frame = doc.pages.item(0).textFrames.add({ geometricBounds: [40, 40, 760, 300] });
+    frame.contents = [...TEXT, ...TEXT].join('\r');
+    const story = frame.parentStory;
+    story.texts.item(0).properties = { appliedFont: 'Minion Pro\tRegular', pointSize: 10, leading: 13, appliedLanguage: 'German: 2006 Reform' };
+    hooks.setTarget(story);
+    hooks.typed(undefined);
+    if (whole) hooks.applyWhole();
+    else hooks.apply();
+    await idle();
+    await wait(400);
+    const watching = hooks.watchInfo().watching;
+    const benchAfterApply = keptBenchState();
+    // Nothing typed for a second: no re-set may run.
+    await wait(1000);
+    const quiet = hooks.watchInfo().log.length;
+    // A word typed key by key in paragraph 1 (the preview's first), 60 ms apart, then the pause.
+    prof.on = true;
+    const start = Number(story.paragraphs.item(1).index);
+    let at = start + 90;
+    for (const ch of Array.from('Satzspiegel ')) {
+      story.insertionPoints.item(at).contents = ch;
+      at++;
+      hooks.typed(at);
+      await wait(60);
+    }
+    await wait(700);
+    await idle();
+    const afterWord = hooks.watchInfo().log.slice(quiet);
+    // A Return where the re-set put the cursor back, then the pause.
+    at = hooks.watchInfo().cursor ?? at;
+    const beforeReturn = String(story.characters.itemByRange(Math.max(0, at - 24), at - 1).contents).replace(/[\n-]/g, '');
+    story.insertionPoints.item(at).contents = '\r';
+    hooks.typed(at + 1);
+    await wait(700);
+    await idle();
+    const afterReturn = hooks.watchInfo().log.slice(quiet + afterWord.length);
+    // Cmd+Z: takes back the Return and its re-set together, and no new re-set follows.
+    const undoName = String(doc.undoName);
+    doc.undo();
+    await wait(700);
+    await idle();
+    const afterUndo = hooks.watchInfo().log.slice(quiet + afterWord.length + afterReturn.length);
+    // Lines of the typed-in paragraph InDesign broke on its own (the others outside the preview are InDesign's).
+    const loose = Array.from(story.paragraphs.item(1).lines.everyItem().contents as Any[]).map(String).filter((c) => !/[\r\n]$/.test(c)).length;
+    prof.on = false;
+    const info = hooks.watchInfo();
+    removeFlatter(story);
+    return {
+      pass: watching && quiet === 0 && afterWord.length === 1 && afterReturn.length === 1 && afterUndo.length === 0 && afterWord[0]!.missed === 0 && afterReturn[0]!.missed === 0 && loose === 0 && beforeReturn.endsWith('Satzspiegel '),
+      watching, quiet, afterWord, beforeReturn, afterReturn, undoName, afterUndo, loose, status: info.status, profile: prof.times, benchAfterApply,
+    };
+  } finally {
+    hooks.typed(undefined);
+    hooks.setTarget(undefined);
+    doc.close(id.SaveOptions.NO);
+  }
 }

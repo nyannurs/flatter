@@ -13,6 +13,15 @@ describe('itemsFromMeasured', () => {
     expect(m.charRange).toEqual([[0, 3], [3, 4], [4, 8]]);
   });
 
+  it('lets spaces before the paragraph end or a forced break hang: no break, no width', () => {
+    const chars = [...'Ein Satz \u2028Zwei '];
+    const m = itemsFromMeasured(chars, adv('Ein Satz \u2028Zwei '), { hyphenWidth: 3 });
+    expect(m.items.map((i) => i.type)).toEqual(['box', 'glue', 'box', 'glue', 'penalty', 'box', 'glue']);
+    expect(m.items[3]).toEqual({ type: 'glue', width: 0, noBreak: true });
+    expect(m.items[6]).toEqual({ type: 'glue', width: 0, noBreak: true });
+    expect(m.charRange[6]).toEqual([14, 15]);
+  });
+
   it('gives boxes the extra width their ligatures gain when tracked', () => {
     const chars = [...'The fox'];
     // "Th" set as a ligature is 1 pt narrower than the two letters InDesign sets in tracked text.
