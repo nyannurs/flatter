@@ -154,6 +154,11 @@ interface Working {
   widths?: number[] | undefined;
   /** Hyphenation points at lines that will end a column or frame (not hyphenated there), as item indices. */
   columnEnds?: Set<number>;
+  /**
+   * The inputs the plan was solved with in solveAll (2026-12-02): solveAll skips a paragraph whose inputs did not
+   * change, since solving is deterministic. Undefined after a plan made elsewhere.
+   */
+  solvedWith?: { settings: ApplySettings; items: Item[]; key: string };
 }
 
 /**
@@ -271,7 +276,11 @@ export class FlatterSession {
   /** Solve every paragraph with these settings. Points InDesign refused earlier stay refused. */
   plan(settings: ApplySettings = this.settings): void {
     this.settings = settings;
-    for (const w of this.work) w.columnEnds = undefined;
+    for (const w of this.work) {
+      w.columnEnds = undefined;
+      // Settings may have been changed in place: solve every paragraph afresh.
+      w.solvedWith = undefined;
+    }
     this.solveAll(settings);
     this.avoidColumnEndHyphens();
   }
@@ -279,8 +288,17 @@ export class FlatterSession {
   private solveAll(settings: ApplySettings): void {
     let nextRole: Role | undefined;
     for (const w of this.work) {
-      w.widths = lineMeasuresFor(w.data, this.linesOf(w.data.index).map((l) => l.slot));
-      w.plan = solve(itemsFor(w), w.data, settings, settings.continuous ? nextRole : undefined, w.widths);
+      const widths = lineMeasuresFor(w.data, this.linesOf(w.data.index).map((l) => l.slot));
+      const startRole = settings.continuous ? nextRole : undefined;
+      // The column-end passes solve again after each prediction; most paragraphs have nothing new (2026-12-02: plan
+      // 99 → 183 ms for 200 paragraphs from re-solving them all).
+      const key = `${startRole}|${w.columnEnds ? [...w.columnEnds].sort((x, y) => x - y).join(',') : ''}|${JSON.stringify(widths)}`;
+      const was = w.solvedWith;
+      if (!was || was.settings !== settings || was.items !== w.items || was.key !== key) {
+        w.widths = widths;
+        w.plan = solve(itemsFor(w), w.data, settings, startRole, widths);
+        w.solvedWith = { settings, items: w.items, key };
+      }
       if (settings.continuous) nextRole = w.plan.lines.length ? opposite(w.plan.lines[w.plan.lines.length - 1]!.role) : nextRole;
     }
   }
@@ -423,6 +441,7 @@ export class FlatterSession {
         if (!sameWidths(widths, w.widths)) {
           w.widths = widths;
           w.plan = solve(itemsFor(w), w.data, this.settings, w.plan.startRole, widths);
+          w.solvedWith = undefined;
           resolved = true;
           changed = true;
           open++;
@@ -454,6 +473,7 @@ export class FlatterSession {
             const same = new Set(sameWordPoints(w.items, line.breakAt));
             w.items = w.items.map((it, k) => (same.has(k) && it.type === 'penalty' ? { ...it, quality: 'X' as HyphenClass } : it));
             w.plan = solve(itemsFor(w), w.data, this.settings, w.plan.startRole, w.widths);
+            w.solvedWith = undefined;
             resolved = true;
           }
         }

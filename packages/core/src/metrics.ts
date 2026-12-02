@@ -40,6 +40,10 @@ export class ParagraphMetrics {
   /** Breaks a composer might take regardless of our vetoes, ascending, ending with n. */
   readonly potential: number[];
   private readonly hyphenCountsTowardWidth: boolean;
+  /** forcedAt[k] = 1 when items[k] is a forced break (precomputed: item shapes differ, so the property read is megamorphic). */
+  private readonly forcedAt: Uint8Array;
+  /** startAfter[a + 1] = lineStart(a). */
+  private readonly startAfter: Int32Array;
 
   constructor(
     items: readonly Item[],
@@ -57,6 +61,21 @@ export class ParagraphMetrics {
     this.extraPrefix = new Float64Array(this.n + 1);
     this.candidates = [];
     this.potential = [];
+    this.forcedAt = new Uint8Array(this.n + 1);
+    for (let k = 0; k < this.n; k++) {
+      const it = items[k]!;
+      if (it.type === 'penalty' && it.forced === true) this.forcedAt[k] = 1;
+    }
+    this.startAfter = new Int32Array(this.n + 2);
+    // lineStart(a) for a >= 0: first k > a that is a box or forced break, else n.
+    let next = this.n;
+    for (let k = this.n - 1; k >= -1; k--) {
+      this.startAfter[k + 1] = k < 0 ? 0 : next;
+      if (k >= 0) {
+        const it = items[k]!;
+        if (it.type === 'box' || this.forcedAt[k] === 1) next = k;
+      }
+    }
     for (let k = 0; k < this.n; k++) {
       const it = items[k]!;
       const w = it.type === 'penalty' ? 0 : it.width;
@@ -104,8 +123,7 @@ export class ParagraphMetrics {
   }
 
   isForced(b: number): boolean {
-    const it = this.items[b];
-    return it?.type === 'penalty' && it.forced === true;
+    return b >= 0 && this.forcedAt[b] === 1;
   }
 
   /** The penalty at break position b, if the break is at a penalty. */
@@ -117,6 +135,7 @@ export class ParagraphMetrics {
   /** First content item of a line that follows break a. */
   lineStart(a: number): number {
     if (a < 0) return 0;
+    if (a < this.n) return this.startAfter[a + 1]!;
     let k = a + 1;
     while (k < this.n) {
       const it = this.items[k]!;

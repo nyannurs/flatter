@@ -100,6 +100,34 @@ const GLYPH_MIN_MISS = 0.05;
 /** A line that starts with a dash (LineRules.dashStarts). */
 const DASH_START = /^[–—]/;
 
+/** One line from a start break to a candidate, for one role and line number: the part that does not depend on the state. */
+interface LineEval {
+  /** 'stop': no later candidate can fit; 'next': rejected whatever the state before it. */
+  status: 'ok' | 'stop' | 'next';
+  /** Soft mode: hopelessly short, skipped while skipping is allowed. */
+  short: boolean;
+  b: number;
+  start: number;
+  width: number;
+  final: boolean;
+  forced: boolean;
+  exempt: boolean;
+  gap: number;
+  tracking: number;
+  wordSpace: number;
+  glyph: number;
+  /** Cost terms added to the state's cost in this order, before the state-dependent rules. */
+  pre: number[];
+  /** Overfull cost added after the state-dependent band rules (0 = none). */
+  post: number;
+  singleWord: boolean;
+  letters: number;
+  startWord: string | undefined;
+  /** Word key at the end, before checking for a hyphen at the break. */
+  endWord: string | undefined;
+  dashStart: boolean;
+}
+
 interface DPResult {
   node: Node;
   states: number;
@@ -146,7 +174,9 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
   const hyphenCap = W.hyphenBudget + 6;
   // With per-line measures the line number decides a line's width, so it becomes part of the state.
   const byLine = P.lineMeasures !== undefined;
-  const buckets = new Map<number, Map<number | string, Node>>();
+  // States by the index of the candidate they end at (2026-12-02: an array instead of a Map keyed by break).
+  const nc = candidates.length;
+  const buckets: (Map<number | string, Node> | undefined)[] = new Array(nc);
   let states = 0;
   // States are told apart by a number (about 40 % faster than a string key, 2026-11-19). A run of hyphenated lines
   // longer than the limit counts as limit + 1: every further hyphen costs the same, so merging those states is exact.
@@ -155,16 +185,16 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
   const consecRadix = consecCap + 1;
   const numericKey = Number.isSafeInteger(hyphenRadix) && Number.isSafeInteger(consecRadix) && consecRadix > 0 && hyphenRadix > 0;
 
-  const add = (node: Node): void => {
+  const add = (node: Node, ci: number): void => {
     const consec = Math.min(node.consec, consecCap);
     const hyphens = Math.min(node.hyphens, hyphenCap);
     const key = numericKey
       ? ((((byLine ? node.line + 1 : 0) * (n + 2) + node.a + 1) * 2 + (node.role === 'long' ? 0 : 1)) * consecRadix + consec) * hyphenRadix + hyphens
       : `${node.a}|${node.role}|${consec}|${hyphens}${byLine ? `|${node.line}` : ''}`;
-    let bucket = buckets.get(node.b);
+    let bucket = buckets[ci];
     if (!bucket) {
       bucket = new Map();
-      buckets.set(node.b, bucket);
+      buckets[ci] = bucket;
     }
     const old = bucket.get(key);
     if (!old || node.cost < old.cost) {
@@ -173,104 +203,256 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
     }
   };
 
+  /**
+   * Line evaluations from the current start break, by role and line number, then by candidate: everything about a
+   * line that does not depend on the state before it is worked out once and shared by every state at that break
+   * (2026-12-02, about twice as fast with Laufweite). The cache is emptied when the search moves to the next break.
+   */
+  let evalCache = new Map<number, LineEval[]>();
+
+  /** Evaluate the line from break a to candidates[i] for a role and line number (no state-dependent rules). */
+  const evaluate = (a: number, i: number, fromIdx: number, role: Role, lineNo: number): LineEval => {
+    const b = candidates[i]!;
+    const first = a < 0;
+    const indent = first ? P.firstLineIndent : 0;
+    const avail = lineMeasure(P, lineNo) - indent;
+    const scale = lineScale(P, lineNo);
+    const Z = P.flatterzone * scale;
+    const band = P.band * scale;
+    const g = M.geometry(a, b);
+    const content = M.contentWidth(g.start, g.end);
+    const final = b === n;
+    const forced = !final && M.isForced(b);
+    const exempt = final || forced;
+    const e: LineEval = {
+      status: 'ok',
+      short: false,
+      b,
+      start: g.start,
+      width: g.width,
+      final,
+      forced,
+      exempt,
+      gap: 0,
+      tracking: 0,
+      wordSpace: 0,
+      glyph: 0,
+      pre: [],
+      post: 0,
+      singleWord: false,
+      letters: 0,
+      startWord: undefined,
+      endWord: undefined,
+      dashStart: false,
+    };
+    // Width one unit of tracking adds to this line (1/1000 em per character).
+    const trackUnit = allowTracking && !exempt ? (P.tracking.emSize / 1000) * M.trackedChars(g.start, g.end) : 0;
+    // Width one unit of word-space tracking adds (precise mode only: 1/1000 em per space inside the line).
+    const spaceUnit = (precise || zoneTracking) && !exempt && P.tracking.wordSpaceMax > 0 ? (P.tracking.emSize / 1000) * M.glueCount(g.start, g.end) : 0;
+    const shrink = trackUnit * P.tracking.max + spaceUnit * P.tracking.wordSpaceMax;
+    // Glyph scaling narrows the tracked line by up to this share (precise and functional Laufweite only).
+    const glyphMax = (precise || zoneTracking) && !exempt ? P.tracking.glyphScaleMax : 0;
+    const squeeze = glyphMax / 100;
+    // Tracked, the line also takes on the width of its broken-up ligatures.
+    const ligExtra = trackUnit > 0 ? M.trackedExtra(g.start, g.end) : 0;
+    let overfull = 0;
+    // Too wide even with the most tracking. Tracking also breaks ligatures, which widens the line (ligExtra): a line
+    // that only fits by tracking must fit with that too (2026-11-26: soft mode priced such lines as band misses).
+    const tooWide = (w: number) => w > avail + TOL && (w + (shrink > 0 ? ligExtra : 0) - shrink) * (1 - squeeze) > avail + TOL;
+    if (tooWide(content) || tooWide(g.width)) {
+      // Too wide. Soft mode may keep the shortest possible line when nothing fits.
+      if (hard || i !== fromIdx) {
+        e.status = tooWide(content) ? 'stop' : 'next';
+        return e;
+      }
+      overfull = g.width - avail;
+    }
+
+    let gap = avail - g.width;
+    // Cost terms, added to the state's cost in this order (the order keeps sums bit-identical to adding them inline).
+    let pre: number[] = [];
+    if (overfull > 0) pre.push(SOFT_COST.overfull * (1 + overfull));
+    let tracking = 0;
+    let wordSpace = 0;
+    let glyph = 0;
+
+    if (!exempt && functional) {
+      // Functional Flattersatz: every line ends inside the Flatterzone, in no fixed order.
+      const lo = 0;
+      const hi = Z;
+      let dist = gap < lo ? lo - gap : gap > hi ? gap - hi : 0;
+      if (dist > TOL && (trackUnit > 0 || spaceUnit > 0)) {
+        // The least letter tracking and word-space change that brings the line just inside the zone.
+        const inset = Math.min(1, Z * 0.1);
+        const want = gap > hi ? hi - inset : lo + Math.min(Z / 2, Math.max(inset, P.tracking.safety));
+        const T = trackUnit > 0 ? P.tracking.max : 0;
+        let { t, w } = splitAdjustment(gap - ligExtra - want, trackUnit, T, spaceUnit, P.tracking.wordSpaceMax);
+        if (t === 0) w = splitAdjustment(gap - want, 0, 0, spaceUnit, P.tracking.wordSpaceMax).w;
+        if (t !== 0 || w !== 0) {
+          tracking = t;
+          wordSpace = w;
+          gap = gap - (t !== 0 ? ligExtra : 0) - t * trackUnit - w * spaceUnit;
+          dist = gap < lo ? lo - gap : gap > hi ? gap - hi : 0;
+          if (overfull > 0 && gap >= -TOL) overfull = 0;
+          pre = [
+            W.trackingBase / 4,
+            W.trackingPrecise * ((t / Math.max(1, P.tracking.max)) ** 2 + (w / Math.max(1, P.tracking.wordSpaceMax)) ** 2),
+            overfull > 0 ? SOFT_COST.overfull * (1 + overfull) : 0,
+          ];
+        }
+        // Still outside the zone: glyph scaling takes the rest.
+        if (dist > GLYPH_MIN_MISS && glyphMax > 0) {
+          const gs = glyphFit(avail - gap, avail, want, glyphMax);
+          if (gs !== 0) {
+            if (tracking === 0 && wordSpace === 0) pre.push(W.trackingBase / 4);
+            glyph = gs;
+            gap = avail - (avail - gap) * (1 + gs / 100);
+            dist = gap < lo ? lo - gap : gap > hi ? gap - hi : 0;
+            if (overfull > 0 && gap >= -TOL) {
+              pre.push(-(SOFT_COST.overfull * (1 + overfull)));
+              overfull = 0;
+            }
+            pre.push(W.glyphScale * (gs / glyphMax) ** 2);
+          }
+        }
+      }
+      if (dist > TOL) {
+        if (hard) {
+          e.status = 'next';
+          return e;
+        }
+        if (gap > hi + Z) e.short = true;
+        pre.push(SOFT_COST.band + SOFT_COST.bandSlope * (dist / Math.max(Z, 1e-6)) ** 2);
+      }
+      // Fuller lines read more evenly; a gentle pull towards the measure.
+      pre.push(W.centring * (gap / Math.max(Z, 1e-6)) ** 2);
+    } else if (!exempt) {
+      const lo = role === 'long' ? 0 : Z;
+      const hi = lo + band;
+      let dist = gap < lo ? lo - gap : gap > hi ? gap - hi : 0;
+      if (precise && (trackUnit > 0 || spaceUnit > 0)) {
+        // Precise Laufweite: track letters and word spaces so the line end lands on its target, within
+        // their maxima, never closer to the measure than the safety distance (unless the untracked line
+        // already is). Letter tracking also breaks up ligatures (ligExtra).
+        const target = targetGap(P, role, g.start, scale);
+        const T = trackUnit > 0 ? P.tracking.max : 0;
+        let { t, w } = splitAdjustment(gap - ligExtra - target, trackUnit, T, spaceUnit, P.tracking.wordSpaceMax);
+        if (t === 0) w = splitAdjustment(gap - target, 0, 0, spaceUnit, P.tracking.wordSpaceMax).w;
+        const after = (tt: number, ww: number) => gap - (tt !== 0 ? ligExtra : 0) - tt * trackUnit - ww * spaceUnit;
+        const floorGap = Math.min(Math.max(gap, 0), P.tracking.safety);
+        // Rounding guard: take back word space first, then letter tracking.
+        if (after(t, w) < floorGap - TOL && w > 0) w = Math.max(0, Math.floor((w - (floorGap - after(t, w)) / spaceUnit) * 100) / 100) || 0;
+        if (after(t, w) < floorGap - TOL && t > 0) t = Math.max(0, Math.floor((t - (floorGap - after(t, w)) / trackUnit) * 100) / 100);
+        tracking = t;
+        wordSpace = w;
+        gap = after(t, w);
+        // What letter and word-space tracking could not close, glyph scaling takes (within its maximum).
+        if (glyphMax > 0 && Math.abs(gap - target) > GLYPH_MIN_MISS) {
+          const gs = glyphFit(avail - gap, avail, Math.max(target, floorGap), glyphMax);
+          if (gs !== 0) {
+            glyph = gs;
+            gap = avail - (avail - gap) * (1 + gs / 100);
+          }
+        }
+        dist = gap < lo ? lo - gap : gap > hi ? gap - hi : 0;
+        if (overfull > 0 && gap >= -TOL) overfull = 0;
+        pre = [
+          W.trackingPrecise * ((t / Math.max(1, P.tracking.max)) ** 2 + (w / Math.max(1, P.tracking.wordSpaceMax)) ** 2),
+          glyph !== 0 ? W.glyphScale * (glyph / glyphMax) ** 2 : 0,
+          overfull > 0 ? SOFT_COST.overfull * (1 + overfull) : 0,
+        ];
+      } else if (dist > TOL && trackUnit > 0) {
+        // Tracking rescue: the smallest whole value that brings the line into its band.
+        const gapT = gap - ligExtra;
+        const tMin = Math.max(-P.tracking.max, Math.ceil((gapT - hi) / trackUnit - 1e-9));
+        const tMax = Math.min(P.tracking.max, Math.floor((gapT - lo) / trackUnit + 1e-9));
+        // 0 is in range when broken ligatures alone would bring the line into its band, but ligatures only break
+        // under tracking: then the smallest non-zero value that still fits.
+        const pickT = tMin > 0 ? tMin : tMax < 0 ? tMax : tMin <= 1 && 1 <= tMax ? 1 : tMin <= -1 && -1 <= tMax ? -1 : 0;
+        if (tMin <= tMax && pickT !== 0) {
+          tracking = pickT;
+          gap = gapT - tracking * trackUnit;
+          dist = 0;
+          overfull = 0;
+          pre = [W.trackingBase, W.trackingSlope * (tracking / Math.max(1, P.tracking.max)) ** 2];
+        }
+      }
+      if (dist > TOL) {
+        if (hard) {
+          e.status = 'next';
+          return e;
+        }
+        // A line far shorter than any band is only worth keeping when nothing longer fits.
+        if (gap > hi + Z) e.short = true;
+        pre.push(SOFT_COST.band + SOFT_COST.bandSlope * (dist / band) ** 2);
+      }
+      const target = targetGap(P, role, g.start, scale);
+      pre.push((precise ? W.edge : W.centring) * ((gap - target) / band) ** 2);
+    }
+
+    // Whatever the tracking did, a line that still ends past the measure is overfull: never in strict, the highest
+    // soft cost otherwise (2026-11-26). Added after the state-dependent rules (contrast), as before.
+    if (!exempt && gap < -TOL && overfull <= 0) {
+      if (hard) {
+        // Strict rejected it after the contrast rule before; the outcome ('next') is the same.
+        e.status = 'next';
+        return e;
+      }
+      e.post = SOFT_COST.overfull * (1 + -gap);
+    }
+
+    e.gap = gap;
+    e.tracking = tracking;
+    e.wordSpace = wordSpace;
+    e.glyph = glyph;
+    e.pre = pre;
+    if (final && !first) {
+      e.singleWord = M.glueCount(g.start, g.end) === 0;
+      e.letters = M.letters(g.start, g.end);
+    }
+    // Words at the start and end, for the same-word rules between neighbouring lines.
+    const firstBox = items[g.start];
+    const lastBox = items[g.end - 1];
+    e.startWord = firstBox?.type === 'box' && firstBox.wordStart ? firstBox.wordKey : undefined;
+    e.endWord = lastBox?.type === 'box' && lastBox.wordEnd ? lastBox.wordKey : undefined;
+    // A dash at the start of a line belongs at the end of the line before.
+    e.dashStart = !first && W.dashStart > 0 && firstBox?.type === 'box' && DASH_START.test(firstBox.text ?? '');
+    return e;
+  };
+
   const extend = (node: Node, fromIdx: number): void => {
     const a = node.b;
     const first = a < 0;
-    const indent = first ? P.firstLineIndent : 0;
     const lineNo = node.line + 1;
-    const avail = lineMeasure(P, lineNo) - indent;
     const scale = lineScale(P, lineNo);
     const Z = P.flatterzone * scale;
     const band = P.band * scale;
     const contrast = P.contrast * scale;
     const role = opposite(node.role);
+    const cacheKey = (byLine ? lineNo * 2 : 0) + (role === 'long' ? 0 : 1);
+    let cache = evalCache.get(cacheKey);
+    if (!cache) {
+      cache = [];
+      evalCache.set(cacheKey, cache);
+    }
+    const lines = cache;
 
     /**
-     * Evaluate the line from a to candidates[i] and add it as a state.
+     * Add the line from a to candidates[i] as a state after this node.
      * stop: no later candidate can fit. next: try the next candidate.
      * short: skipped as hopelessly short (Soft mode only); added: a state was added.
      */
     const consider = (i: number, allowSkip: boolean): 'stop' | 'next' | 'short' | 'added' => {
-      const b = candidates[i]!;
-      const g = M.geometry(a, b);
-      const content = M.contentWidth(g.start, g.end);
-      const final = b === n;
-      const forced = !final && M.isForced(b);
-      const exempt = final || forced;
-      // Width one unit of tracking adds to this line (1/1000 em per character).
-      const trackUnit = allowTracking && !exempt ? (P.tracking.emSize / 1000) * M.trackedChars(g.start, g.end) : 0;
-      // Width one unit of word-space tracking adds (precise mode only: 1/1000 em per space inside the line).
-      const spaceUnit = (precise || zoneTracking) && !exempt && P.tracking.wordSpaceMax > 0 ? (P.tracking.emSize / 1000) * M.glueCount(g.start, g.end) : 0;
-      const shrink = trackUnit * P.tracking.max + spaceUnit * P.tracking.wordSpaceMax;
-      // Glyph scaling narrows the tracked line by up to this share (precise and functional Laufweite only).
-      const glyphMax = (precise || zoneTracking) && !exempt ? P.tracking.glyphScaleMax : 0;
-      const squeeze = glyphMax / 100;
-      // Tracked, the line also takes on the width of its broken-up ligatures.
-      const ligExtra = trackUnit > 0 ? M.trackedExtra(g.start, g.end) : 0;
-      let overfull = 0;
-      // Too wide even with the most tracking. Tracking also breaks ligatures, which widens the line (ligExtra): a line
-      // that only fits by tracking must fit with that too (2026-11-26: soft mode priced such lines as band misses).
-      const tooWide = (w: number) => w > avail + TOL && (w + (shrink > 0 ? ligExtra : 0) - shrink) * (1 - squeeze) > avail + TOL;
-      if (tooWide(content) || tooWide(g.width)) {
-        // Too wide. Soft mode may keep the shortest possible line when nothing fits.
-        if (hard || i !== fromIdx) return tooWide(content) ? 'stop' : 'next';
-        overfull = g.width - avail;
-      }
-
-      let gap = avail - g.width;
+      let e = lines[i];
+      if (!e) lines[i] = e = evaluate(a, i, fromIdx, role, lineNo);
+      if (e.status !== 'ok') return e.status;
+      if (allowSkip && e.short) return 'short';
+      const { b, final, forced, exempt, gap } = e;
       let cost = node.cost;
-      if (overfull > 0) cost += SOFT_COST.overfull * (1 + overfull);
-      let tracking = 0;
-      let wordSpace = 0;
-      let glyph = 0;
+      const pre = e.pre;
+      for (let k = 0; k < pre.length; k++) cost += pre[k]!;
 
       if (!exempt && functional) {
-        // Functional Flattersatz: every line ends inside the Flatterzone, in no fixed order.
-        const lo = 0;
-        const hi = Z;
-        let dist = gap < lo ? lo - gap : gap > hi ? gap - hi : 0;
-        if (dist > TOL && (trackUnit > 0 || spaceUnit > 0)) {
-          // The least letter tracking and word-space change that brings the line just inside the zone.
-          const inset = Math.min(1, Z * 0.1);
-          const want = gap > hi ? hi - inset : lo + Math.min(Z / 2, Math.max(inset, P.tracking.safety));
-          const T = trackUnit > 0 ? P.tracking.max : 0;
-          let { t, w } = splitAdjustment(gap - ligExtra - want, trackUnit, T, spaceUnit, P.tracking.wordSpaceMax);
-          if (t === 0) w = splitAdjustment(gap - want, 0, 0, spaceUnit, P.tracking.wordSpaceMax).w;
-          if (t !== 0 || w !== 0) {
-            tracking = t;
-            wordSpace = w;
-            gap = gap - (t !== 0 ? ligExtra : 0) - t * trackUnit - w * spaceUnit;
-            dist = gap < lo ? lo - gap : gap > hi ? gap - hi : 0;
-            if (overfull > 0 && gap >= -TOL) overfull = 0;
-            cost =
-              node.cost +
-              W.trackingBase / 4 +
-              W.trackingPrecise * ((t / Math.max(1, P.tracking.max)) ** 2 + (w / Math.max(1, P.tracking.wordSpaceMax)) ** 2) +
-              (overfull > 0 ? SOFT_COST.overfull * (1 + overfull) : 0);
-          }
-          // Still outside the zone: glyph scaling takes the rest.
-          if (dist > GLYPH_MIN_MISS && glyphMax > 0) {
-            const g = glyphFit(avail - gap, avail, want, glyphMax);
-            if (g !== 0) {
-              if (tracking === 0 && wordSpace === 0) cost += W.trackingBase / 4;
-              glyph = g;
-              gap = avail - (avail - gap) * (1 + g / 100);
-              dist = gap < lo ? lo - gap : gap > hi ? gap - hi : 0;
-              if (overfull > 0 && gap >= -TOL) {
-                cost -= SOFT_COST.overfull * (1 + overfull);
-                overfull = 0;
-              }
-              cost += W.glyphScale * (g / glyphMax) ** 2;
-            }
-          }
-        }
-        if (dist > TOL) {
-          if (hard) return 'next';
-          if (allowSkip && gap > hi + Z) return 'short';
-          cost += SOFT_COST.band + SOFT_COST.bandSlope * (dist / Math.max(Z, 1e-6)) ** 2;
-        }
-        // Fuller lines read more evenly; a gentle pull towards the measure.
-        cost += W.centring * (gap / Math.max(Z, 1e-6)) ** 2;
         if (!node.exempt) {
           // The edge should flutter: neighbours closer than the band cost a little.
           const diff = Math.abs(gap - node.gap);
@@ -283,82 +465,15 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
             if ((d1 > STAIR_STEP && d2 > STAIR_STEP) || (d1 < -STAIR_STEP && d2 < -STAIR_STEP)) cost += W.staircase;
           }
         }
-      } else if (!exempt) {
-        const lo = role === 'long' ? 0 : Z;
-        const hi = lo + band;
-        let dist = gap < lo ? lo - gap : gap > hi ? gap - hi : 0;
-        if (precise && (trackUnit > 0 || spaceUnit > 0)) {
-          // Precise Laufweite: track letters and word spaces so the line end lands on its target, within
-          // their maxima, never closer to the measure than the safety distance (unless the untracked line
-          // already is). Letter tracking also breaks up ligatures (ligExtra).
-          const target = targetGap(P, role, g.start, scale);
-          const T = trackUnit > 0 ? P.tracking.max : 0;
-          let { t, w } = splitAdjustment(gap - ligExtra - target, trackUnit, T, spaceUnit, P.tracking.wordSpaceMax);
-          if (t === 0) w = splitAdjustment(gap - target, 0, 0, spaceUnit, P.tracking.wordSpaceMax).w;
-          const after = (tt: number, ww: number) => gap - (tt !== 0 ? ligExtra : 0) - tt * trackUnit - ww * spaceUnit;
-          const floorGap = Math.min(Math.max(gap, 0), P.tracking.safety);
-          // Rounding guard: take back word space first, then letter tracking.
-          if (after(t, w) < floorGap - TOL && w > 0) w = Math.max(0, Math.floor((w - (floorGap - after(t, w)) / spaceUnit) * 100) / 100) || 0;
-          if (after(t, w) < floorGap - TOL && t > 0) t = Math.max(0, Math.floor((t - (floorGap - after(t, w)) / trackUnit) * 100) / 100);
-          tracking = t;
-          wordSpace = w;
-          gap = after(t, w);
-          // What letter and word-space tracking could not close, glyph scaling takes (within its maximum).
-          if (glyphMax > 0 && Math.abs(gap - target) > GLYPH_MIN_MISS) {
-            const g = glyphFit(avail - gap, avail, Math.max(target, floorGap), glyphMax);
-            if (g !== 0) {
-              glyph = g;
-              gap = avail - (avail - gap) * (1 + g / 100);
-            }
-          }
-          dist = gap < lo ? lo - gap : gap > hi ? gap - hi : 0;
-          if (overfull > 0 && gap >= -TOL) overfull = 0;
-          cost =
-            node.cost +
-            W.trackingPrecise * ((t / Math.max(1, P.tracking.max)) ** 2 + (w / Math.max(1, P.tracking.wordSpaceMax)) ** 2) +
-            (glyph !== 0 ? W.glyphScale * (glyph / glyphMax) ** 2 : 0) +
-            (overfull > 0 ? SOFT_COST.overfull * (1 + overfull) : 0);
-        } else if (dist > TOL && trackUnit > 0) {
-          // Tracking rescue: the smallest whole value that brings the line into its band.
-          const gapT = gap - ligExtra;
-          const tMin = Math.max(-P.tracking.max, Math.ceil((gapT - hi) / trackUnit - 1e-9));
-          const tMax = Math.min(P.tracking.max, Math.floor((gapT - lo) / trackUnit + 1e-9));
-          // 0 is in range when broken ligatures alone would bring the line into its band, but ligatures only break
-          // under tracking: then the smallest non-zero value that still fits.
-          const pickT = tMin > 0 ? tMin : tMax < 0 ? tMax : tMin <= 1 && 1 <= tMax ? 1 : tMin <= -1 && -1 <= tMax ? -1 : 0;
-          if (tMin <= tMax && pickT !== 0) {
-            tracking = pickT;
-            gap = gapT - tracking * trackUnit;
-            dist = 0;
-            overfull = 0;
-            cost = node.cost + W.trackingBase + W.trackingSlope * (tracking / Math.max(1, P.tracking.max)) ** 2;
-          }
-        }
-        if (dist > TOL) {
+      } else if (!exempt && !node.exempt) {
+        // Short gap minus long gap: how much shorter the short neighbour is.
+        const diff = role === 'short' ? gap - node.gap : node.gap - gap;
+        if (diff < contrast - TOL) {
           if (hard) return 'next';
-          // A line far shorter than any band is only worth keeping when nothing longer fits.
-          if (allowSkip && gap > hi + Z) return 'short';
-          cost += SOFT_COST.band + SOFT_COST.bandSlope * (dist / band) ** 2;
-        }
-        const target = targetGap(P, role, g.start, scale);
-        cost += (precise ? W.edge : W.centring) * ((gap - target) / band) ** 2;
-        if (!node.exempt) {
-          // Short gap minus long gap: how much shorter the short neighbour is.
-          const diff = role === 'short' ? gap - node.gap : node.gap - gap;
-          if (diff < contrast - TOL) {
-            if (hard) return 'next';
-            cost += SOFT_COST.contrast + SOFT_COST.bandSlope * ((contrast - diff) / band) ** 2;
-          }
+          cost += SOFT_COST.contrast + SOFT_COST.bandSlope * ((contrast - diff) / band) ** 2;
         }
       }
-
-      // Whatever the tracking did, a line that still ends past the measure is overfull: never in strict, the highest
-      // soft cost otherwise (2026-11-26).
-      if (!exempt && gap < -TOL && overfull <= 0) {
-        if (hard) return 'next';
-        overfull = -gap;
-        cost += SOFT_COST.overfull * (1 + overfull);
-      }
+      if (e.post !== 0) cost += e.post;
 
       // Cost of the break itself.
       let consec = 0;
@@ -391,12 +506,12 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
 
       if (final && !first) {
         if (node.flagged) cost += W.penultimateHyphen;
-        const singleWord = M.glueCount(g.start, g.end) === 0;
+        const singleWord = e.singleWord;
         if (singleWord && P.lastLine.forbidStub && node.flagged) {
           if (hard) return 'next';
           cost += SOFT_COST.lastLineRule;
         }
-        const letters = M.letters(g.start, g.end);
+        const letters = e.letters;
         // A last line right after a forced line break cannot be longer: the rule cannot apply there (2026-11-26: it
         // pushed the whole paragraph into soft mode).
         if (singleWord && letters > 0 && letters < P.lastLine.minLetters && !(a >= 0 && M.isForced(a))) {
@@ -406,49 +521,49 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
         if (!functional && P.lastLine.shortAfterLong && !node.exempt && node.role === 'long' && gap < Z - TOL) {
           cost += W.lastLineTooLong * (1 + ((Z - gap) / band) ** 2);
         }
-        if (P.lastLine.minWidth > 0 && g.width < P.lastLine.minWidth) cost += W.lastLineTooShort;
+        if (P.lastLine.minWidth > 0 && e.width < P.lastLine.minWidth) cost += W.lastLineTooShort;
       }
 
       // Same word at the start or end of neighbouring lines.
-      const firstBox = items[g.start];
-      const lastBox = items[g.end - 1];
-      const startWord = firstBox?.type === 'box' && firstBox.wordStart ? firstBox.wordKey : undefined;
-      const endWord = lastBox?.type === 'box' && lastBox.wordEnd && !flagged ? lastBox.wordKey : undefined;
+      const startWord = e.startWord;
+      const endWord = flagged ? undefined : e.endWord;
       let startRun = 1;
       if (!node.virtual && startWord !== undefined && startWord === node.startWord) {
         startRun = node.startRun + 1;
         cost += W.sameStart * (startRun >= 3 ? 10 : 1);
       }
       if (!node.virtual && endWord !== undefined && endWord === node.endWord) cost += W.sameEnd;
-      // A dash at the start of a line belongs at the end of the line before.
-      if (!first && W.dashStart > 0 && firstBox?.type === 'box' && DASH_START.test(firstBox.text ?? '')) cost += W.dashStart;
+      if (e.dashStart) cost += W.dashStart;
 
-      add({
-        cost,
-        prev: node,
-        a,
-        b,
-        role,
-        exempt,
-        virtual: false,
-        gap,
-        consec,
-        hyphens,
-        flagged,
-        startWord,
-        endWord,
-        startRun,
-        tracking,
-        wordSpace,
-        glyph,
-        line: lineNo,
-      });
+      add(
+        {
+          cost,
+          prev: node,
+          a,
+          b,
+          role,
+          exempt,
+          virtual: false,
+          gap,
+          consec,
+          hyphens,
+          flagged,
+          startWord,
+          endWord,
+          startRun,
+          tracking: e.tracking,
+          wordSpace: e.wordSpace,
+          glyph: e.glyph,
+          line: lineNo,
+        },
+        i,
+      );
 
       return forced ? 'stop' : 'added';
     };
 
     let pendingShort = -1;
-    for (let i = fromIdx; i < candidates.length; i++) {
+    for (let i = fromIdx; i < nc; i++) {
       const r = consider(i, !hard && !exact);
       if (exact) break;
       const forcedHere = M.isForced(candidates[i]!);
@@ -482,9 +597,10 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
     line: -1,
   };
   extend(start, 0);
-  for (let ci = 0; ci < candidates.length - 1; ci++) {
-    const bucket = buckets.get(candidates[ci]!);
+  for (let ci = 0; ci < nc - 1; ci++) {
+    const bucket = buckets[ci];
     if (!bucket) continue;
+    evalCache = new Map();
     let nodes = [...bucket.values()];
     if (!hard && nodes.length > P.softBeam) {
       // Soft mode explores far more lines; keep only the cheapest states per break.
@@ -492,9 +608,9 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
       nodes = nodes.slice(0, P.softBeam);
     }
     for (const node of nodes) extend(node, ci + 1);
-    buckets.delete(candidates[ci]!);
+    buckets[ci] = undefined;
   }
-  const finals = buckets.get(n);
+  const finals = buckets[nc - 1];
   if (!finals || finals.size === 0) return null;
   let best: Node | null = null;
   for (const node of finals.values()) if (!best || node.cost < best.cost) best = node;
