@@ -85,7 +85,7 @@ export function startDevChannel(hooks?: DevHooks): void {
       else if (cmd.cmd === 'bench') result = bench(cmd);
       else if (cmd.cmd === 'ui' && hooks) result = hooks.ui(cmd);
       else if (cmd.cmd === 'preview' && hooks) result = await previewTest(hooks, Number(cmd.ticks ?? 10));
-      else if (cmd.cmd === 'typing' && hooks) result = await typingTest(hooks, !!cmd.whole);
+      else if (cmd.cmd === 'typing' && hooks) result = await typingTest(hooks, !!cmd.whole, !!cmd.quiet);
       else result = { error: `unknown command ${cmd.cmd}` };
     } catch (e) {
       result = { error: String(e), stack: String((e as Error)?.stack ?? '') };
@@ -333,11 +333,12 @@ const step = (s: string) => {
   if (trace.on) console.log(`[flatter-trace] ${s}`);
 };
 
-async function typingTest(hooks: DevHooks, whole: boolean): Promise<unknown> {
-  trace.on = true;
-  benchLog.to = (line) => console.log(`[flatter-trace] ${line}`);
+async function typingTest(hooks: DevHooks, whole: boolean, quiet = false): Promise<unknown> {
+  // quiet: no log lines and no profile, as in the release (log lines reach the UXP Developer Tool and cost time).
+  trace.on = !quiet;
+  benchLog.to = quiet ? undefined : (line) => console.log(`[flatter-trace] ${line}`);
   step(`typing start whole=${whole}`);
-  const prof = profilePort();
+  const prof = quiet ? { on: false, times: {} as Record<string, number> } : profilePort();
   const id = require('indesign');
   const doc = id.app.documents.add(false);
   const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));

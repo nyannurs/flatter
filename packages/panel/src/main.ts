@@ -36,7 +36,7 @@ import {
   type PreviewLine,
   type WholeStoryJob,
 } from '@flatter/indesign-adapter';
-import { idleLoop, type IdleLoop } from './idle.ts';
+import { idleLoop, later, pumpLater, type IdleLoop, type Later } from './idle.ts';
 import { checkDue, isNewer, LATEST_RELEASE_API, RELEASES_PAGE, tagFrom, type UpdateCache } from './update.ts';
 import { startDevChannel } from './dev.ts';
 
@@ -82,8 +82,8 @@ interface PanelState {
   failed?: { storyId: string };
   storyId?: string;
   dragging: boolean;
-  tickTimer?: ReturnType<typeof setTimeout>;
-  verifyTimer?: ReturnType<typeof setTimeout>;
+  tickTimer?: Later;
+  verifyTimer?: Later;
   lastTickMs?: number;
   lastResult?: ApplyResult;
   /** The notes section of the report is open. */
@@ -134,8 +134,8 @@ const state: PanelState = { dragging: false, busy: false, pending: false, style:
 
 /** Stop the live loop: a slider move waiting, a verify waiting, a drag in progress (2026-11-26, audit). */
 function stopLive(): void {
-  clearTimeout(state.tickTimer);
-  clearTimeout(state.verifyTimer);
+  state.tickTimer?.cancel();
+  state.verifyTimer?.cancel();
   state.tickTimer = undefined;
   state.verifyTimer = undefined;
   state.pending = false;
@@ -598,7 +598,7 @@ function renderResult(r: ApplyResult, ms?: number, act = true): void {
     // (2026-10-27): measure again once, automatically, before raising the alarm.
     state.recovery = { storyId, first: diagnosis(r) };
     setStatus('Lines did not match the plan. Measuring again…', '', '');
-    setTimeout(() => recompute('automatic re-measure'), 0);
+    later(() => recompute('automatic re-measure'));
     return;
   }
   if (state.recovery?.storyId === storyId && !steeringFailed(r)) {
@@ -765,7 +765,7 @@ function runSelfCheck(auto: boolean): Promise<SelfCheckResult | undefined> {
     }
     state.busy = true;
     setStatus(`Checking Flatter with InDesign ${String(app.version)}…`, '', auto ? 'Once after each update; a few seconds.' : 'A few seconds.');
-    setTimeout(() => {
+    later(() => {
       let result: SelfCheckResult | undefined;
       try {
         result = selfCheck();
@@ -797,7 +797,7 @@ function runSelfCheck(auto: boolean): Promise<SelfCheckResult | undefined> {
 function selfCheckIfNeeded(): void {
   // Busy with a Preview the user started first: try again shortly instead of skipping until the next start.
   if (state.busy) {
-    setTimeout(selfCheckIfNeeded, 3000);
+    later(selfCheckIfNeeded, 3000);
     return;
   }
   const last = loadCheck();
@@ -852,7 +852,7 @@ function apply(action = 'Preview', fresh = false): void {
   $('report').innerHTML = '';
   // Let the panel paint the status before the long synchronous work starts.
   const scope = fresh ? selectionScope(story) : workingScope(story);
-  setTimeout(() => {
+  later(() => {
     try {
       // Live typing follows (ADR-044): its first re-set reuses this measuring bench instead of building one.
       keepBench(story.parent);
@@ -1034,10 +1034,10 @@ function applyWhole(): void {
       fail(e);
       return;
     }
-    setTimeout(step, 0);
+    later(step);
   };
   // Let the panel paint the bar before the first (longest) step starts.
-  setTimeout(() => {
+  later(() => {
     try {
       keepBench(story.parent);
       state.job = startWholeStory(story, settings);
@@ -1077,8 +1077,8 @@ function remove(): void {
 /** Slider or option changed. Debounced; the first tick of a drag opens the undo step. */
 function onInput(): void {
   syncLabels();
-  if (state.tickTimer) clearTimeout(state.tickTimer);
-  state.tickTimer = setTimeout(tick, DEBOUNCE_MS);
+  state.tickTimer?.cancel();
+  state.tickTimer = later(tick, DEBOUNCE_MS);
 }
 
 function tick(): void {
@@ -1122,8 +1122,8 @@ function tick(): void {
     state.lastAction = 'slider';
     state.lines = report.lines;
     render(report.result, state.lastTickMs);
-    if (state.verifyTimer) clearTimeout(state.verifyTimer);
-    state.verifyTimer = setTimeout(() => {
+    state.verifyTimer?.cancel();
+    state.verifyTimer = later(() => {
       state.dragging = false;
     }, DRAG_ENDS_AFTER_MS);
   } catch (e) {
@@ -1275,7 +1275,32 @@ function watcher(): IdleLoop {
   return (watchLoop ??= idleLoop(typeof FLATTER_DEV !== 'undefined' && FLATTER_DEV ? 'flatter-dev-watch' : 'flatter-watch', WATCH_MS, pollTyping));
 }
 
+/**
+ * Dev: the last time the panel's timers and InDesign's idle calls ran, each written by itself into an app label every
+ * two seconds (`flatter-dev-hb-timer`, `flatter-dev-hb-idle`), so a stuck panel shows which of the two stopped.
+ */
+let hbIdle = 0;
+function devHeartbeat(): void {
+  setInterval(() => {
+    try {
+      app.insertLabel('flatter-dev-hb-timer', String(Date.now()));
+    } catch {
+      /* quitting */
+    }
+  }, 2000);
+}
+
 function pollTyping(): void {
+  if (typeof FLATTER_DEV !== 'undefined' && FLATTER_DEV && Date.now() - hbIdle > 2000) {
+    hbIdle = Date.now();
+    try {
+      app.insertLabel('flatter-dev-hb-idle', String(hbIdle));
+    } catch {
+      /* quitting */
+    }
+  }
+  // Waiting work first: a Preview or a self-check never hangs on a timer that stopped (ADR-052).
+  pumpLater();
   const w = state.watch;
   if (!w) return;
   // How regularly InDesign calls the watcher (dev `watch`): the last 200 gaps between calls.
@@ -1564,7 +1589,10 @@ function init(): void {
   $('alarmClose').addEventListener('click', hideAlarm);
   $('alarmCopy').addEventListener('click', copyAlarmDetails);
   $('brand').textContent = `Flatter v. ${FLATTER_VERSION}`;
-  setTimeout(selfCheckIfNeeded, 1500);
+  later(selfCheckIfNeeded, 1500);
+  // The idle loop runs from the start: it also starts work whose timer did not fire (ADR-052).
+  watcher();
+  if (typeof FLATTER_DEV !== 'undefined' && FLATTER_DEV) devHeartbeat();
   $('unfreeze').addEventListener('click', unfreeze);
   $('detailsToggle').addEventListener('click', () => {
     state.showDetails = !state.showDetails;
@@ -1583,7 +1611,7 @@ function init(): void {
   });
   $('update').addEventListener('click', openReleases);
   // A few seconds after start, so the first selection and Preview never wait for the network.
-  setTimeout(() => void checkForUpdate(), 4000);
+  later(() => void checkForUpdate(), 4000);
   listenForSelection();
   syncLabels();
   onSelectionChanged();

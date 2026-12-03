@@ -36,6 +36,7 @@ export function idleLoop(name: string, sleep: number, tick: () => void): IdleLoo
   let stale = STALE_MS;
   const run = () => {
     last = Date.now();
+    heartbeat.idle = last;
     stale = STALE_MS;
     try {
       tick();
@@ -63,6 +64,7 @@ export function idleLoop(name: string, sleep: number, tick: () => void): IdleLoo
   let checked = Date.now();
   setInterval(() => {
     const now = Date.now();
+    heartbeat.timer = now;
     const blocked = now - checked > STALE_MS;
     checked = now;
     if (blocked || now - last < stale) return;
@@ -76,3 +78,43 @@ export function idleLoop(name: string, sleep: number, tick: () => void): IdleLoo
   }, 1000);
   return { idle: true, restarts: () => restarts };
 }
+
+/**
+ * Run `fn` once after `ms`, by whichever comes first: the panel's own timer or InDesign's idle task (`pumpLater`, called
+ * from the panel's idle loop). In InDesign 2027 a panel's timers stopped firing for good while clicks still arrived
+ * (2026-12-04, ADR-052): the release panel stayed at "Checking Flatter…" and Preview at "Measuring…", both waiting for
+ * a timer. Work the designer started must never hang on a timer alone.
+ */
+export interface Later {
+  cancel(): void;
+}
+const pending: { at: number; run: () => void }[] = [];
+
+export function later(fn: () => void, ms = 0): Later {
+  let done = false;
+  const job = { at: Date.now() + ms, run: () => {} };
+  const timer = setTimeout(() => job.run(), ms);
+  const drop = () => {
+    done = true;
+    clearTimeout(timer);
+    const i = pending.indexOf(job);
+    if (i >= 0) pending.splice(i, 1);
+  };
+  job.run = () => {
+    if (done) return;
+    drop();
+    fn();
+  };
+  pending.push(job);
+  return { cancel: drop };
+}
+
+/** Run the jobs whose time has come (from InDesign's idle task). */
+export function pumpLater(): void {
+  const now = Date.now();
+  for (const job of pending.slice()) if (job.at <= now) job.run();
+}
+
+/** When the panel's timers and InDesign's idle calls last ran (dev: tells which one stopped). */
+export const heartbeat = { timer: 0, idle: 0 };
+
