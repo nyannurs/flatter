@@ -8,9 +8,7 @@ Flatter is a plugin for Adobe InDesign that gives ragged text (Flattersatz) an e
 
 ### [⬇ Download Flatter](https://github.com/nyannurs/flatter/releases/latest/download/Flatter.ccx)
 
-Version 0.8.0 · Mac · English InDesign 2026 or newer
-
-Live editing after Apply, the word-space limits and invisible measuring arrive with version 0.9.
+Version 0.9.0 · Mac · English InDesign 2026 or newer
 
 ## AI Disclaimer
 
