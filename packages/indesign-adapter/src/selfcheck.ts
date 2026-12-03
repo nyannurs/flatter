@@ -5,7 +5,7 @@
  */
 import { compatibilityAlarms } from './apply.ts';
 import { applyFlatter, freezeFlatter, inPoints, isFrozen, removeFlatter, setWholeStory, unfreezeFlatter } from './dom.ts';
-import { asArray, indesign, localNames, type Any } from './dom-port.ts';
+import { asArray, closeHiddenDocument, indesign, localNames, openHiddenDocument, type Any } from './dom-port.ts';
 
 export interface SelfCheck {
   name: string;
@@ -54,7 +54,7 @@ export function selfCheck(): SelfCheckResult {
   });
   let doc: Any;
   try {
-    doc = app.documents.add(false);
+    doc = openHiddenDocument('self-check');
     inPoints(() => {
       doc.documentPreferences.properties = { facingPages: false, pageWidth: 600, pageHeight: 900 };
     });
@@ -116,11 +116,7 @@ export function selfCheck(): SelfCheckResult {
   } catch (e) {
     checks.push({ name: 'Test document', ok: false, detail: `error: ${String((e as Error)?.message ?? e)}` });
   } finally {
-    try {
-      doc?.close(id.SaveOptions.NO);
-    } catch {
-      /* already closed */
-    }
+    closeHiddenDocument(doc);
   }
   check('Measurement units restored', () => (String(app.scriptPreferences.measurementUnit) === unitBefore ? true : `now ${String(app.scriptPreferences.measurementUnit)}`));
   return { ok: checks.every((c) => c.ok), indesign: String(app.version), checks, ms: Date.now() - t0 };

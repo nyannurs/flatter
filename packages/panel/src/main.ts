@@ -21,6 +21,7 @@ import {
   closeKeptBench,
   closeStrayBenches,
   setBenchOwner,
+  setHiddenDocumentFolder,
   selfCheck,
   compatibilityAlarms,
   steeringFailed,
@@ -1452,6 +1453,7 @@ function listenForSelection(): void {
   } catch {
     /* the next start cannot clean up; harmless */
   }
+
 }
 
 // --- New version available (ADR-050) --------------------------------------------------------------
@@ -1512,6 +1514,19 @@ function init(): void {
   setBenchOwner(typeof FLATTER_DEV !== 'undefined' && FLATTER_DEV ? 'flatter-dev' : 'flatter');
   // A measuring document left open (a reload of the panel) closes now (2026-12-03).
   closeStrayBenches();
+  // Hidden documents open from named files in the panel's data folder: no "Untitled-N" numbers used up (ADR-051).
+  try {
+    // The files already there, read first: InDesign is never asked to open a file that does not exist.
+    void require('uxp')
+      .storage.localFileSystem.getDataFolder()
+      .then(async (folder: Any) => {
+        const names = (await folder.getEntries()).map((e: Any) => String(e.name));
+        setHiddenDocumentFolder(String(folder.nativePath), names);
+      })
+      .catch(() => undefined);
+  } catch {
+    /* plain new documents */
+  }
   for (const id of ['zone', 'band', 'maxHyph', 'senseBal', 'trackMax', 'wordMin', 'wordMax', 'glyphMax']) {
     $(id).addEventListener('input', onInput);
     $(id).addEventListener('change', onInput);

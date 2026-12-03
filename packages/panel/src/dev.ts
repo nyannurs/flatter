@@ -75,6 +75,11 @@ export function startDevChannel(hooks?: DevHooks): void {
         result = hooks.alarmState();
       } else if (cmd.cmd === 'panel-state' && hooks) result = hooks.alarmState();
       else if (cmd.cmd === 'update' && hooks) result = hooks.update(cmd.tag);
+      else if (cmd.cmd === 'forget') {
+        // A first start again: no stored self-check, no update answer, no presets (the dev build's own storage).
+        localStorage.clear();
+        result = { cleared: true };
+      }
       else if (cmd.cmd === 'watch' && hooks) result = { ...hooks.watchInfo(), log: undefined };
       else if (cmd.cmd === 'recovery' && hooks) result = await recovery(hooks);
       else if (cmd.cmd === 'bench') result = bench(cmd);

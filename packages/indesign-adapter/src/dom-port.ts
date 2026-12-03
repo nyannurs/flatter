@@ -354,6 +354,58 @@ export function closeKeptBench(): void {
 }
 
 /**
+ * Flatter's hidden documents carry a name (ADR-051). A new document takes InDesign's next "Untitled-N" number, hidden
+ * or not, so the designer's first own document of a session was "Untitled-4". Opened from a saved file instead, a
+ * hidden document is called after the file and takes no number. The panel names a folder (its data folder); each
+ * file is made once per InDesign version (that first time takes one number) and reopened from then on, always closed
+ * without saving. Scripts name no folder and get plain new documents.
+ */
+const hiddenFiles: { dir?: string; made: Set<string> } = { made: new Set() };
+/** The folder for the files, and the file names already in it (InDesign is only asked to open a file that exists). */
+export function setHiddenDocumentFolder(dir: string | undefined, existing: readonly string[] = []): void {
+  hiddenFiles.dir = dir ? dir.replace(/[\\/]+$/, '') : undefined;
+  hiddenFiles.made = new Set(existing);
+}
+/** Ids of hidden documents open from their file right now: a second open of the same file would return the same one. */
+const hiddenOpen = new Set<number>();
+
+export function openHiddenDocument(name: 'measuring' | 'self-check'): Any {
+  const id = indesign();
+  const major = String(id.app.version).split('.')[0];
+  const sep = hiddenFiles.dir?.includes('\\') ? '\\' : '/';
+  const fileName = `Flatter ${name} ${major}.indd`;
+  const file = hiddenFiles.dir ? `${hiddenFiles.dir}${sep}${fileName}` : undefined;
+  if (file && hiddenFiles.made.has(fileName)) {
+    try {
+      const doc = id.app.open(file, false);
+      if (doc?.isValid && !hiddenOpen.has(Number(doc.id)) && !closedBenches.has(Number(doc.id)) && Number(doc.layoutWindows.length) === 0) {
+        hiddenOpen.add(Number(doc.id));
+        return doc;
+      }
+    } catch {
+      /* not made yet, or from another InDesign: made below */
+    }
+  }
+  // showingWindow as a plain argument: InDesign 2027 opens a window for { showingWindow: false } (2026-12-03).
+  const doc = id.app.documents.add(false);
+  if (file) {
+    try {
+      doc.save(file);
+      hiddenOpen.add(Number(doc.id));
+      hiddenFiles.made.add(fileName);
+    } catch {
+      /* the folder cannot be written: an "Untitled" document, as before */
+    }
+  }
+  return doc;
+}
+
+/** Close one of Flatter's hidden documents, once, without saving. */
+export function closeHiddenDocument(doc: Any | undefined): void {
+  closeBench(doc);
+}
+
+/**
  * Ids of measuring documents Flatter closed. InDesign still lists a document for a moment after closing it, and closing
  * it a second time made InDesign quit (2026-12-03, found with the dev panel's trace): closeStrayBenches skips them.
  */
@@ -364,6 +416,7 @@ function closeBench(doc: Any | undefined): void {
     const key = Number(doc.id);
     if (closedBenches.has(key)) return;
     closedBenches.add(key);
+    hiddenOpen.delete(key);
     doc.close(indesign().SaveOptions.NO);
   } catch {
     /* already closed */
@@ -1392,8 +1445,7 @@ export class DomPort implements Port {
     benchTrace(`new(kept ${!!keptBench.doc?.isValid}, text ${!!keptBench.text?.isValid}, same ${sameDoc(keptBench.from, this.doc)})`);
     closeKeptBench();
     const id = this.id;
-    // showingWindow as a plain argument: InDesign 2027 opens a window for { showingWindow: false } (2026-12-03).
-    const bench = id.app.documents.add(false);
+    const bench = openHiddenDocument('measuring');
     // Kept at once, so dispose closes it even when a setting below throws (audit 2026-12-04).
     this.bench = bench;
     if (!this.disposed) benchesInUse.add(Number(bench.id));
