@@ -141,26 +141,25 @@ export function ownedScope(
   const from = Math.max(0, edited.from);
   const to = Math.min(paragraphs - 1, edited.to);
   if (to < from) return undefined;
-  if (state.frozen && !state.set) return [{ from, to }];
-  const set = (state.set ??= {});
+  // A story frozen whole has no per-paragraph list: every paragraph is Flatter's.
+  const whole = !!state.frozen && !state.set;
   const owned: number[] = [];
   for (let p = from; p <= to; p++) {
-    if (set[String(p)] || state.frozen) {
-      owned.push(p);
-      continue;
-    }
     // Only for new paragraphs (a Return): typing or deleting in an unset paragraph next to a set one leaves it alone.
     const added = (edited.added ?? 0) > 0 && !matched?.has(p);
+    if (whole || state.frozen || state.set?.[String(p)]) {
+      owned.push(p);
+      // A new paragraph of a story frozen whole needs its neighbour's record too (2026-12-03, the designer's test: a
+      // Return after Apply to whole story left the second half with the old lines' tracking, measured wrong).
+      if (added) inherit(state, p, hasRecord(state, p - 1) ? p - 1 : hasRecord(state, p + 1) ? p + 1 : undefined);
+      continue;
+    }
+    const set = (state.set ??= {});
     const neighbour = !added ? undefined : set[String(p - 1)] ? p - 1 : set[String(p + 1)] ? p + 1 : undefined;
     if (neighbour === undefined) continue;
     owned.push(p);
     set[String(p)] = 1;
-    const o = state.originals[String(neighbour)];
-    if (o && !state.originals[String(p)]) state.originals[String(p)] = { ...o };
-    const t = state.tracking?.[String(neighbour)];
-    if (t !== undefined && state.tracking && state.tracking[String(p)] === undefined) state.tracking[String(p)] = t;
-    const v = state.scale?.[String(neighbour)];
-    if (v !== undefined && state.scale && state.scale[String(p)] === undefined) state.scale[String(p)] = v;
+    inherit(state, p, neighbour);
   }
   // Runs of neighbouring owned paragraphs: an unowned one between two owned ones is left alone.
   const runs: { from: number; to: number }[] = [];
@@ -170,4 +169,20 @@ export function ownedScope(
     else runs.push({ from: p, to: p });
   }
   return runs.length ? runs : undefined;
+}
+
+function hasRecord(state: OwnedRecord, p: number): boolean {
+  const k = String(p);
+  return !!state.originals[k] || state.tracking?.[k] !== undefined || state.scale?.[k] !== undefined;
+}
+
+/** A new paragraph takes its neighbour's original settings, base tracking and base scale (what it has stays). */
+function inherit(state: OwnedRecord, p: number, neighbour: number | undefined): void {
+  if (neighbour === undefined) return;
+  const o = state.originals[String(neighbour)];
+  if (o && !state.originals[String(p)]) state.originals[String(p)] = { ...o };
+  const t = state.tracking?.[String(neighbour)];
+  if (t !== undefined && state.tracking && state.tracking[String(p)] === undefined) state.tracking[String(p)] = t;
+  const v = state.scale?.[String(neighbour)];
+  if (v !== undefined && state.scale && state.scale[String(p)] === undefined) state.scale[String(p)] = v;
 }

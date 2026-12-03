@@ -130,6 +130,20 @@ describe('live typing (ADR-044)', () => {
     expect(ownedScope({ set: { 2: 1, 4: 1 }, originals: {} }, { from: 2, to: 4 }, 10)).toEqual([{ from: 2, to: 2 }, { from: 4, to: 4 }]);
   });
 
+  it('gives a new paragraph of a story frozen whole its neighbour\'s record (a Return after Apply to whole story)', () => {
+    const rec = { frozen: { at: '' }, originals: { '3': { tracking: 0 }, '5': { tracking: 2 } }, tracking: { '3': 0, '5': 2 }, scale: { '3': 100, '5': 99 } };
+    // Paragraph 3 split in two: 3 was found again (its start is unchanged), 4 is new, the old 4 is now 5.
+    expect(ownedScope(rec, { from: 3, to: 4, added: 1 }, 9, new Set([0, 1, 2, 3, 5, 6, 7, 8]))).toEqual([{ from: 3, to: 4 }]);
+    expect(rec.originals['4']).toEqual({ tracking: 0 });
+    expect(rec.tracking['4']).toBe(0);
+    expect(rec.scale['4']).toBe(100);
+    expect('set' in rec).toBe(false);
+    // Typing in a paragraph that existed before changes no record.
+    const typed = { frozen: { at: '' }, originals: { '3': { tracking: 0 } }, tracking: { '3': 0 } };
+    ownedScope(typed, { from: 4, to: 4, added: 0 }, 9);
+    expect(typed.tracking).toEqual({ '3': 0 });
+  });
+
   it('treats every paragraph of a story frozen whole as Flatter\'s', () => {
     expect(ownedScope({ frozen: { at: '' }, originals: {} }, { from: 7, to: 8 }, 8)).toEqual([{ from: 7, to: 7 }]);
   });

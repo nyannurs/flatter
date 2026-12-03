@@ -11,7 +11,7 @@
  * (Preview with fixed breaks and slider ticks), { "cmd": "typing", "whole": false } (live typing after Preview, or after
  * Apply to whole story).
  */
-import { DomPort, keptBenchState, liveUpdate, liveVerify, openSession, removeFlatter } from '@flatter/indesign-adapter';
+import { benchLog, DomPort, keptBenchState, liveUpdate, liveVerify, openSession, removeFlatter } from '@flatter/indesign-adapter';
 import { runBench, type BenchConfig } from './bench.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -89,7 +89,7 @@ export function startDevChannel(hooks?: DevHooks): void {
 async function s4(ticks: number, visible: boolean, mergeFirst = false): Promise<unknown> {
   const id = require('indesign');
   const { app } = id;
-  const doc = app.documents.add({ showingWindow: visible });
+  const doc = app.documents.add(visible);
   try {
     doc.viewPreferences.properties = { horizontalMeasurementUnits: id.MeasurementUnits.POINTS, verticalMeasurementUnits: id.MeasurementUnits.POINTS };
     const frame = doc.pages.item(0).textFrames.add({ geometricBounds: [40, 40, 760, 340] });
@@ -163,7 +163,7 @@ async function s4(ticks: number, visible: boolean, mergeFirst = false): Promise<
  */
 async function recovery(hooks: DevHooks): Promise<unknown> {
   const id = require('indesign');
-  const doc = id.app.documents.add({ showingWindow: false });
+  const doc = id.app.documents.add(false);
   const idle = async () => {
     for (let k = 0; k < 200 && hooks.busy(); k++) await new Promise<void>((r) => setTimeout(r, 50));
     await new Promise<void>((r) => setTimeout(r, 100));
@@ -201,7 +201,7 @@ async function recovery(hooks: DevHooks): Promise<unknown> {
  */
 async function previewTest(hooks: DevHooks, ticks: number): Promise<unknown> {
   const id = require('indesign');
-  const doc = id.app.documents.add({ showingWindow: false });
+  const doc = id.app.documents.add(false);
   const idle = async () => {
     for (let k = 0; k < 400 && hooks.busy(); k++) await new Promise<void>((r) => setTimeout(r, 50));
     await new Promise<void>((r) => setTimeout(r, 120));
@@ -301,6 +301,7 @@ function profilePort(): { on: boolean; times: Record<string, number> } {
     const orig = proto[name];
     if (name === 'constructor' || typeof orig !== 'function' || (orig as Any).__profiled) continue;
     const wrapped = function (this: unknown, ...a: unknown[]) {
+      if (trace.on) console.log(`[flatter-trace] port.${name}`);
       if (!prof.on) return orig.apply(this, a);
       const t = Date.now();
       try {
@@ -315,10 +316,19 @@ function profilePort(): { on: boolean; times: Record<string, number> } {
   return prof;
 }
 
+/** Dev tests log their steps to the UXP log (it survives a crash of InDesign; 2026-12-03). */
+const trace = { on: false };
+const step = (s: string) => {
+  if (trace.on) console.log(`[flatter-trace] ${s}`);
+};
+
 async function typingTest(hooks: DevHooks, whole: boolean): Promise<unknown> {
+  trace.on = true;
+  benchLog.to = (line) => console.log(`[flatter-trace] ${line}`);
+  step(`typing start whole=${whole}`);
   const prof = profilePort();
   const id = require('indesign');
-  const doc = id.app.documents.add({ showingWindow: false });
+  const doc = id.app.documents.add(false);
   const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
   const idle = async () => {
     for (let k = 0; k < 600 && hooks.busy(); k++) await wait(50);
@@ -330,12 +340,15 @@ async function typingTest(hooks: DevHooks, whole: boolean): Promise<unknown> {
     frame.contents = [...TEXT, ...TEXT].join('\r');
     const story = frame.parentStory;
     story.texts.item(0).properties = { appliedFont: 'Minion Pro\tRegular', pointSize: 10, leading: 13, appliedLanguage: 'German: 2006 Reform' };
+    step('doc ready');
     hooks.setTarget(story);
     hooks.typed(undefined);
+    step(whole ? 'applyWhole' : 'apply');
     if (whole) hooks.applyWhole();
     else hooks.apply();
     await idle();
     await wait(400);
+    step('applied');
     const watching = hooks.watchInfo().watching;
     const benchAfterApply = keptBenchState();
     // Nothing typed for a second: no re-set may run.
@@ -353,16 +366,19 @@ async function typingTest(hooks: DevHooks, whole: boolean): Promise<unknown> {
     }
     await wait(700);
     await idle();
+    step('word typed, re-set done');
     const afterWord = hooks.watchInfo().log.slice(quiet);
     // A Return where the re-set put the cursor back, then the pause.
     at = hooks.watchInfo().cursor ?? at;
     const beforeReturn = String(story.characters.itemByRange(Math.max(0, at - 24), at - 1).contents).replace(/[\n-]/g, '');
+    step('Return');
     story.insertionPoints.item(at).contents = '\r';
     hooks.typed(at + 1);
     await wait(700);
     await idle();
     const afterReturn = hooks.watchInfo().log.slice(quiet + afterWord.length);
     // Cmd+Z: takes back the Return and its re-set together, and no new re-set follows.
+    step('undo');
     const undoName = String(doc.undoName);
     doc.undo();
     await wait(700);
@@ -372,7 +388,9 @@ async function typingTest(hooks: DevHooks, whole: boolean): Promise<unknown> {
     const loose = Array.from(story.paragraphs.item(1).lines.everyItem().contents as Any[]).map(String).filter((c) => !/[\r\n]$/.test(c)).length;
     prof.on = false;
     const info = hooks.watchInfo();
+    step('remove');
     removeFlatter(story);
+    step('done');
     return {
       pass: watching && quiet === 0 && afterWord.length === 1 && afterReturn.length === 1 && afterUndo.length === 0 && afterWord[0]!.missed === 0 && afterReturn[0]!.missed === 0 && loose === 0 && beforeReturn.endsWith('Satzspiegel '),
       watching, quiet, afterWord, beforeReturn, afterReturn, undoName, afterUndo, loose, status: info.status, profile: prof.times, benchAfterApply,
@@ -380,6 +398,9 @@ async function typingTest(hooks: DevHooks, whole: boolean): Promise<unknown> {
   } finally {
     hooks.typed(undefined);
     hooks.setTarget(undefined);
+    step('close test doc');
     doc.close(id.SaveOptions.NO);
+    step('closed');
+    trace.on = false;
   }
 }

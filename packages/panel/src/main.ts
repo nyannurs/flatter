@@ -19,6 +19,7 @@ import {
   resetEdited,
   keepBench,
   closeKeptBench,
+  closeStrayBenches,
   selfCheck,
   compatibilityAlarms,
   steeringFailed,
@@ -1386,6 +1387,8 @@ function listenForSelection(): void {
 }
 
 function init(): void {
+  // A measuring document left open (a reload of the panel, an older build) closes now (2026-12-03).
+  closeStrayBenches();
   for (const id of ['zone', 'band', 'maxHyph', 'senseBal', 'trackMax', 'wordMin', 'wordMax', 'glyphMax']) {
     $(id).addEventListener('input', onInput);
     $(id).addEventListener('change', onInput);

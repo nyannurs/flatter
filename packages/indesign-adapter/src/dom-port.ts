@@ -307,7 +307,10 @@ const measureCache = new Map<string, number[]>();
  * closeKeptBench when typing pauses for longer or Flatter stops watching. Only for the document it measured for.
  */
 const keptBench: { keep: boolean; doc?: Any; text?: Any; from?: Any; trace: string[] } = { keep: false, trace: [] };
+/** Dev builds log the bench's life to the console (UXP log), which survives a crash of InDesign (2026-12-03). */
+export const benchLog: { to?: (line: string) => void } = {};
 const benchTrace = (e: string) => {
+  benchLog.to?.(`bench ${e}`);
   keptBench.trace.push(e);
   if (keptBench.trace.length > 30) keptBench.trace.shift();
 };
@@ -318,6 +321,8 @@ export function keepBench(doc: Any | undefined): void {
   if (!doc) {
     keptBench.keep = false;
     closeKeptBench();
+    // Flatter stops watching: any other measuring document nobody uses goes too.
+    closeStrayBenches();
     return;
   }
   if (!sameDoc(keptBench.from, doc)) closeKeptBench();
@@ -342,13 +347,58 @@ export function keptBenchState(): { keep: boolean; open: boolean; textValid: boo
 /** Close a kept measuring bench. */
 export function closeKeptBench(): void {
   if (keptBench.doc) benchTrace('close');
+  closeBench(keptBench.doc);
+  keptBench.doc = undefined;
+  keptBench.text = undefined;
+}
+
+/**
+ * Ids of measuring documents Flatter closed. InDesign still lists a document for a moment after closing it, and closing
+ * it a second time made InDesign quit (2026-12-03, found with the dev panel's trace): closeStrayBenches skips them.
+ */
+const closedBenches = new Set<number>();
+function closeBench(doc: Any | undefined): void {
   try {
-    if (keptBench.doc?.isValid) keptBench.doc.close(indesign().SaveOptions.NO);
+    if (!doc?.isValid) return;
+    const key = Number(doc.id);
+    if (closedBenches.has(key)) return;
+    closedBenches.add(key);
+    doc.close(indesign().SaveOptions.NO);
   } catch {
     /* already closed */
   }
-  keptBench.doc = undefined;
-  keptBench.text = undefined;
+}
+
+/** Marks Flatter's measuring documents (2026-12-03). */
+const BENCH_LABEL = 'flatter-bench';
+/** Ids of the measuring documents ports are measuring in right now: never closed as strays. */
+const benchesInUse = new Set<number>();
+
+/**
+ * Close measuring documents nobody uses (2026-12-03): the designer found one left open with a window. Found by
+ * Flatter's label, or (benches from before the label) by their never-saved 9200 × 15100 pt page.
+ */
+export function closeStrayBenches(): number {
+  let closed = 0;
+  try {
+    for (const doc of asArray(indesign().app.documents.everyItem().getElements()) as Any[]) {
+      try {
+        if (!doc?.isValid || benchesInUse.has(Number(doc.id)) || closedBenches.has(Number(doc.id))) continue;
+        const labelled = String(doc.extractLabel(BENCH_LABEL)) === 'yes';
+        const shaped = !labelled && !doc.saved && Number(doc.documentPreferences.pageWidth) === 9200 && Number(doc.documentPreferences.pageHeight) === 15100;
+        if (!labelled && !shaped) continue;
+        benchLog.to?.(`bench close stray ${Number(doc.id)} ${labelled ? 'labelled' : 'shaped'}`);
+        closeBench(doc);
+        closed++;
+      } catch {
+        /* closing already, or not ours to read */
+      }
+    }
+  } catch {
+    /* no documents */
+  }
+  if (closed) benchTrace(`strays ${closed}`);
+  return closed;
 }
 /** Ligature limit per font and size (NaN: the font sets none of the sample's ligatures). */
 const ligatureCache = new Map<string, number>();
@@ -1273,20 +1323,28 @@ export class DomPort implements Port {
 
   /** Remove the scratch frame used for probing and close the measuring bench (or keep it, see keepBench). */
   dispose(): void {
+    this.disposed = true;
     if (this.scratch?.isValid) this.scratch.remove();
     this.scratch = undefined;
     // Kept only for the document it was built for: another document's (the self-check's) has other text preferences.
     const keep = keptBench.keep && !!this.bench?.isValid && sameDoc(keptBench.from, this.doc);
     if (this.bench) benchTrace(keep ? 'dispose-kept' : 'dispose-closed');
+    try {
+      if (this.bench) benchesInUse.delete(Number(this.bench.id));
+    } catch {
+      /* closed already */
+    }
     if (keep) {
       keptBench.doc = this.bench;
       keptBench.text = this.benchText;
-    } else if (this.bench?.isValid) this.bench.close(this.id.SaveOptions.NO);
+    } else closeBench(this.bench);
     this.bench = undefined;
   }
 
   private bench: Any | undefined;
   private benchText: Any | undefined;
+  /** After dispose a bench this port opens again is nobody's: not protected from closeStrayBenches. */
+  private disposed = false;
 
   /**
    * A frame in a hidden document for measuring whole paragraphs: 9000 pt wide lines, 15,000 pt tall.
@@ -1300,13 +1358,17 @@ export class DomPort implements Port {
       this.benchText = keptBench.text;
       keptBench.doc = undefined;
       keptBench.text = undefined;
+      if (!this.disposed) benchesInUse.add(Number(this.bench.id));
       benchTrace('reused');
       return this.benchText;
     }
     benchTrace(`new(kept ${!!keptBench.doc?.isValid}, text ${!!keptBench.text?.isValid}, same ${sameDoc(keptBench.from, this.doc)})`);
     closeKeptBench();
     const id = this.id;
-    const bench = id.app.documents.add({ showingWindow: false });
+    // showingWindow as a plain argument: InDesign 2027 opens a window for { showingWindow: false } (2026-12-03).
+    const bench = id.app.documents.add(false);
+    if (!this.disposed) benchesInUse.add(Number(bench.id));
+    bench.insertLabel(BENCH_LABEL, 'yes');
     bench.viewPreferences.horizontalMeasurementUnits = id.MeasurementUnits.POINTS;
     bench.viewPreferences.verticalMeasurementUnits = id.MeasurementUnits.POINTS;
     bench.documentPreferences.properties = { facingPages: false, pageWidth: 9200, pageHeight: 15100 };

@@ -36,7 +36,7 @@ const timed = <T>(f: () => T): [T, number] => {
 
 export function runBench(config: BenchConfig): Record<string, unknown> {
   const id = require('indesign');
-  const doc = id.app.documents.add({ showingWindow: !!config.visible });
+  const doc = id.app.documents.add(!!config.visible);
   const t0 = Date.now();
   try {
     return { kind: config.kind, n: config.n, ...(config.kind === 'micro' ? micro(id, doc, config.n) : apply(id, doc, config.n, config.maxRounds)), totalMs: Date.now() - t0 };

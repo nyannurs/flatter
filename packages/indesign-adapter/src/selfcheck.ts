@@ -54,7 +54,7 @@ export function selfCheck(): SelfCheckResult {
   });
   let doc: Any;
   try {
-    doc = app.documents.add({ showingWindow: false });
+    doc = app.documents.add(false);
     inPoints(() => {
       doc.documentPreferences.properties = { facingPages: false, pageWidth: 600, pageHeight: 900 };
     });
