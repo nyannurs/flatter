@@ -166,7 +166,6 @@ function settingsFromUI(): ApplySettings {
     sense: checked('sense'),
     senseBalance: num('senseBal') / 100,
     continuous: checked('continuous'),
-    showBands: checked('showBands'),
     style: state.style,
     // Laufweite in precise mode (ADR-013): every line end is pulled onto its edge, within ±max.
     ...(tracking ? { tracking: { enabled: true, mode: 'precise' as const, max: num('trackMax'), glyphScaleMax: num('glyphMax') }, wordSpaceShare: (num('wordMax') - 100) / 100, wordSpaceMinShare: (100 - num('wordMin')) / 100 } : {}),
@@ -200,7 +199,6 @@ function settingsToUI(s: ApplySettings): void {
   if (s.sense !== undefined) $('sense').checked = s.sense;
   $('senseBal').value = (s.senseBalance ?? 0.5) * 100;
   if (s.continuous !== undefined) $('continuous').checked = s.continuous;
-  if (s.showBands !== undefined) $('showBands').checked = s.showBands;
   state.style = s.style ?? 'aesthetic';
   $('tracking').checked = !!s.tracking?.enabled;
   if (s.tracking?.max !== undefined) $('trackMax').value = s.tracking.max;
@@ -437,7 +435,7 @@ function savePreset(): void {
     return;
   }
   const presets = loadPresets();
-  const { showBands: _b, ...settings } = settingsFromUI();
+  const settings = settingsFromUI();
   presets[name] = settings;
   storePresets(presets);
   showPresets(name);
@@ -452,7 +450,7 @@ function loadPreset(): void {
   if (!preset) return;
   state.preset = name;
   $('presetDelete').disabled = false;
-  settingsToUI({ ...preset, showBands: checked('showBands') });
+  settingsToUI(preset);
   setStatus(`Preset "${name}"`, 'ok');
   onInput();
 }
@@ -567,7 +565,7 @@ function renderResult(r: ApplyResult, ms?: number, act = true): void {
       (state.lastTickMs !== undefined ? ` Last slider tick ${seconds(state.lastTickMs)}.` : ''),
   );
   const parts: string[] = [];
-  if (state.lines?.length && checked('showBands')) parts.push(lineDiagram(state.lines));
+  if (state.lines?.length) parts.push(lineSummary(state.lines));
   if (problems.length) parts.push(`<sp-detail>PROBLEMS (${problems.length})</sp-detail>`, ...problems);
   if (hidden) parts.push(`<sp-body size="XS" class="dim">${hidden} more in overset lines (not visible, not listed).</sp-body>`);
   if (notes.length) {
@@ -602,11 +600,10 @@ function renderResult(r: ApplyResult, ms?: number, act = true): void {
 }
 
 /**
- * The previewed lines' ends against their edges (ADR-044): one row per line, the right edge of the measure on the right.
- * The bar ends where InDesign set the line, the tick marks its target; green within 0.1 pt, amber within 0.5 pt.
- * Above it, how many lines land and the worst miss, measured from InDesign's own positions.
+ * The previewed lines' ends against their edges (ADR-044), as one line of text: how many land and the worst miss,
+ * measured from InDesign's own positions. (A bar per line was dropped on 2026-12-03: the designer found it superfluous.)
  */
-function lineDiagram(lines: readonly PreviewLine[]): string {
+function lineSummary(lines: readonly PreviewLine[]): string {
   const rag = lines.filter((l) => l.kind === 'band');
   if (!rag.length) return '';
   const precise = rag.some((l) => l.precise);
@@ -618,23 +615,11 @@ function lineDiagram(lines: readonly PreviewLine[]): string {
   };
   const landed = rag.filter((l) => miss(l) <= 0.1).length;
   const worst = Math.max(...rag.map(miss));
-  // Distance from the edge shown: a little more than the deepest band, target or line end.
-  const span = Math.max(...rag.map((l) => Math.max(l.band[1], l.target, l.actual ?? 0))) * 1.15 + 1;
-  const at = (gap: number) => Math.max(0, Math.min(100, (1 - gap / span) * 100));
-  const rows = rag.map((l) => {
-    const m = miss(l);
-    const cls = m <= 0.1 ? 'ok' : m <= 0.5 ? 'near' : 'off';
-    const end = l.actual === undefined ? 0 : at(l.actual);
-    const zone = `<div class="dl-band" style="left: ${at(l.band[1]).toFixed(2)}%; width: ${(at(l.band[0]) - at(l.band[1])).toFixed(2)}%"></div>`;
-    const tick = precise ? `<div class="dl-target" style="left: ${at(l.target).toFixed(2)}%"></div>` : '';
-    const tip = l.actual === undefined ? 'overset' : precise ? `${m.toFixed(2)} pt from its edge` : m > 0 ? `${m.toFixed(1)} pt outside its band` : 'inside its band';
-    return `<div class="dl-row" title="¶${l.paragraph + 1} line ${l.line + 1}: ${tip}">${zone}<div class="dl-bar ${cls}" style="width: ${end.toFixed(2)}%"></div>${tick}</div>`;
-  });
   const fin = Number.isFinite(worst);
   const text = precise
     ? `Line ends: ${landed} of ${rag.length} within 0.1 pt of their edge · ${fin ? `worst ${worst < 0.01 ? '0.00' : worst.toFixed(2)} pt` : 'some lines overset'}`
     : `Line ends: ${landed} of ${rag.length} inside their band${fin && worst > 0.1 ? ` · worst ${worst.toFixed(1)} pt outside` : ''} · Align line ends exactly puts them on the edge`;
-  return `<sp-body size="XS" class="dim">${text}</sp-body><div class="dl">${rows.join('')}</div>`;
+  return `<sp-body size="XS" class="dim">${text}</sp-body>`;
 }
 
 /** What happened, for the alarm details: the action, the story, the first line that differs, the settings. */
@@ -1405,7 +1390,7 @@ function init(): void {
     $(id).addEventListener('input', onInput);
     $(id).addEventListener('change', onInput);
   }
-  for (const id of ['phase', 'mode', 'hyphenation', 'sense', 'continuous', 'tracking', 'showBands', 'ruleRepeat', 'ruleDash']) $(id).addEventListener('change', onInput);
+  for (const id of ['phase', 'mode', 'hyphenation', 'sense', 'continuous', 'tracking', 'ruleRepeat', 'ruleDash']) $(id).addEventListener('change', onInput);
   $('presetPick').addEventListener('change', loadPreset);
   $('presetSave').addEventListener('click', savePreset);
   $('presetDelete').addEventListener('click', deletePreset);

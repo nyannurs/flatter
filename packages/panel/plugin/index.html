@@ -3,15 +3,6 @@
 <head>
 <meta charset="utf-8">
 <style>
-  /* Line-end diagram (ADR-044). */
-  .dl { margin: 4px 0 10px; }
-  .dl-row { position: relative; height: 5px; margin-bottom: 2px; }
-  .dl-bar { position: absolute; left: 0; top: 1px; height: 3px; background-color: #8a8a8a; }
-  .dl-bar.ok { background-color: #2d9d78; }
-  .dl-bar.near { background-color: #e68619; }
-  .dl-bar.off { background-color: #d7373f; }
-  .dl-band { position: absolute; top: 0; height: 5px; background-color: rgba(128, 128, 128, 0.25); }
-  .dl-target { position: absolute; top: 0; width: 1px; height: 5px; background-color: #e8e8e8; }
   /* Text uses Spectrum elements (sp-heading, sp-body, sp-detail), which follow InDesign's theme. */
   html, body { height: 100%; margin: 0; }
   #scroll { height: 100%; overflow-y: auto; overflow-x: hidden; box-sizing: border-box; padding: 10px 12px 24px; }
@@ -144,7 +135,6 @@
         </sp-picker>
       </div>
       <sp-checkbox id="continuous">Rhythm across paragraphs</sp-checkbox>
-      <sp-checkbox id="showBands" checked>Show line ends</sp-checkbox>
     </div>
   </div>
 
