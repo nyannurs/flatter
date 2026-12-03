@@ -79,13 +79,13 @@ Unfreeze and Remove rag still work after saving, reopening or editing the docume
 Install the Creative Cloud app from [adobe.com](https://www.adobe.com/creativecloud/desktop-app.html), sign in, open InDesign once, and try again.
 
 **Creative Cloud shows a red "installation failed" message.**
-Check that you have InDesign 2026 or newer. Otherwise click **Details** on the message, copy the text, and [send it to us](../../issues/new).
+Check that you have InDesign 2026 or newer. Otherwise click **Details** on the message, copy the text, and [send it to me](../../issues/new).
 
 **I can't find Flatter in InDesign.**
 Quit InDesign completely and open it again. Then look under **Plug-Ins → Flatter**.
 
 **A pink box appears at the top of the panel.**
-Flatter found something unusual in your InDesign. Press **Copy details** and [send it to us](../../issues/new).
+Flatter found something unusual in your InDesign. Press **Copy details** and [send it to me](../../issues/new).
 
 **Some paragraphs are not changed.**
 Centred paragraphs, like headings, are left alone on purpose.
