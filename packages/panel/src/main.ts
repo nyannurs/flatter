@@ -34,7 +34,7 @@ import {
   type PreviewLine,
   type WholeStoryJob,
 } from '@flatter/indesign-adapter';
-import { pointerRecent, trackPointer } from './pointer.ts';
+import { idleLoop, type IdleLoop } from './idle.ts';
 import { startDevChannel } from './dev.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -110,7 +110,6 @@ interface PanelState {
 interface Watch {
   story: Any;
   storyId: string;
-  timer?: ReturnType<typeof setTimeout>;
   /** Story length and paragraph count after Flatter last wrote it (or after an undo). */
   length: number;
   paragraphs: number;
@@ -1189,7 +1188,7 @@ function watchStory(story: Any | undefined): void {
     keepBench(story.parent);
     state.watch = { story, storyId: storyKey(story), length: 0, paragraphs: 0, lastActivity: Date.now(), benchOpen: true, log: [] };
     resetBaseline(state.watch);
-    state.watch.timer = setTimeout(pollTyping, WATCH_MS);
+    watcher();
   } catch {
     stopWatching();
     keepBench(undefined);
@@ -1198,7 +1197,6 @@ function watchStory(story: Any | undefined): void {
 
 function stopWatching(keepTheBench = false): void {
   if (!state.watch) return;
-  clearTimeout(state.watch.timer);
   state.watch = undefined;
   if (!keepTheBench) keepBench(undefined);
 }
@@ -1236,15 +1234,27 @@ function flushTyping(): void {
 }
 
 /** What the watcher's checks cost (dev: `watch` command). */
-const pollStats = { n: 0, total: 0, max: 0, last: 0 };
+const pollStats = { n: 0, total: 0, max: 0, last: 0, at: 0, gaps: [] as number[] };
+
+/**
+ * The watcher runs as an InDesign idle task (ADR-048): InDesign calls it only when no click, keystroke or redraw is
+ * waiting, so a check never delays the designer's input, in the document or in the panel.
+ */
+let watchLoop: IdleLoop | undefined;
+
+function watcher(): IdleLoop {
+  return (watchLoop ??= idleLoop(typeof FLATTER_DEV !== 'undefined' && FLATTER_DEV ? 'flatter-dev-watch' : 'flatter-watch', WATCH_MS, pollTyping));
+}
 
 function pollTyping(): void {
   const w = state.watch;
   if (!w) return;
-  w.timer = setTimeout(pollTyping, WATCH_MS);
+  // How regularly InDesign calls the watcher (dev `watch`): the last 200 gaps between calls.
+  const at = Date.now();
+  if (pollStats.at) pollStats.gaps.push(at - pollStats.at);
+  if (pollStats.gaps.length > 200) pollStats.gaps.shift();
+  pollStats.at = at;
   if (state.busy || state.job) return;
-  // The mouse is in the panel: nobody is typing in the document, and calls into InDesign now can swallow a click.
-  if (pointerRecent()) return;
   const t0 = Date.now();
   try {
     pollOnce(w);
@@ -1288,8 +1298,9 @@ function pollOnce(w: Watch): void {
       w.changedAt = now;
       return;
     }
-    if (w.changedAt !== undefined && now - w.changedAt >= TYPING_PAUSE_MS) resetTyped(w);
-    else if (w.changedAt === undefined && w.benchOpen && now - w.lastActivity > BENCH_IDLE_MS) {
+    if (w.changedAt !== undefined && now - w.changedAt >= TYPING_PAUSE_MS) {
+      resetTyped(w);
+    } else if (w.changedAt === undefined && w.benchOpen && now - w.lastActivity > BENCH_IDLE_MS) {
       closeKeptBench();
       w.benchOpen = false;
     }
@@ -1406,7 +1417,6 @@ function listenForSelection(): void {
 }
 
 function init(): void {
-  trackPointer();
   // A measuring document left open (a reload of the panel, an older build) closes now (2026-12-03).
   closeStrayBenches();
   for (const id of ['zone', 'band', 'maxHyph', 'senseBal', 'trackMax', 'wordMin', 'wordMax', 'glyphMax']) {
@@ -1473,7 +1483,7 @@ function init(): void {
       typed: (cursor: number | undefined) => {
         devCursor = cursor;
       },
-      watchInfo: () => ({ poll: { ...pollStats, mean: pollStats.n ? pollStats.total / pollStats.n : 0 }, cursor: devCursor, watching: !!state.watch, storyId: state.watch?.storyId, log: state.watch?.log ?? [], benchOpen: state.watch?.benchOpen, status: String($('status')?.textContent ?? '') }),
+      watchInfo: () => ({ poll: { ...pollStats, at: undefined, gaps: undefined, gapMax: Math.max(0, ...pollStats.gaps), gapsOver300: pollStats.gaps.filter((g) => g > 300).length, gapMedian: [...pollStats.gaps].sort((a, b) => a - b)[pollStats.gaps.length >> 1] ?? 0, mean: pollStats.n ? pollStats.total / pollStats.n : 0, idle: watcher().idle, restarts: watcher().restarts() }, cursor: devCursor, watching: !!state.watch, storyId: state.watch?.storyId, log: state.watch?.log ?? [], benchOpen: state.watch?.benchOpen, status: String($('status')?.textContent ?? '') }),
       applyWhole,
       ui: (cmd: Any) => {
         if (cmd.glyph !== undefined) $('glyphMax').value = Number(cmd.glyph);

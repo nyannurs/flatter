@@ -13,7 +13,7 @@
  */
 import { benchLog, DomPort, keptBenchState, liveUpdate, liveVerify, openSession, removeFlatter } from '@flatter/indesign-adapter';
 import { runBench, type BenchConfig } from './bench.ts';
-import { pointerRecent } from './pointer.ts';
+import { idleLoop } from './idle.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -48,15 +48,16 @@ export interface DevHooks {
   tickInfo: () => { lastTickMs?: number; report: string; status: string; meta: string };
   /** Live typing (ADR-044): where the cursor is after a simulated keystroke (a hidden document has no selection). */
   typed: (cursor: number | undefined) => void;
-  watchInfo: () => { poll?: { n: number; total: number; max: number; last: number; mean: number }; cursor?: number; watching: boolean; storyId?: string; log: { ms: number; paragraphs: string; loose: number; missed: number; timings?: Record<string, number> }[]; benchOpen?: boolean; status: string };
+  watchInfo: () => { poll?: { n: number; total: number; max: number; last: number; mean: number; idle: boolean; restarts: number; gapMax: number; gapsOver300: number; gapMedian: number }; cursor?: number; watching: boolean; storyId?: string; log: { ms: number; paragraphs: string; loose: number; missed: number; timings?: Record<string, number> }[]; benchOpen?: boolean; status: string };
   applyWhole: () => void;
 }
 
 export function startDevChannel(hooks?: DevHooks): void {
   const { app } = require('indesign');
   let busy = false;
-  setInterval(async () => {
-    if (busy || pointerRecent()) return;
+  // Like the typing watcher, an idle task (ADR-048): a command never arrives in the middle of the designer's click.
+  idleLoop('flatter-dev-channel', POLL_MS, async () => {
+    if (busy) return;
     const raw = app.extractLabel('flatter-dev-command');
     if (!raw) return;
     app.insertLabel('flatter-dev-command', '');
@@ -84,7 +85,7 @@ export function startDevChannel(hooks?: DevHooks): void {
       busy = false;
     }
     app.insertLabel('flatter-dev-result', JSON.stringify(result, null, 1));
-  }, POLL_MS);
+  });
 }
 
 /** Spike S4: slider tick → plan → teeth → recomposition, on a ~40-line frame. Throwaway document. */
@@ -336,6 +337,11 @@ async function typingTest(hooks: DevHooks, whole: boolean): Promise<unknown> {
     for (let k = 0; k < 600 && hooks.busy(); k++) await wait(50);
     await wait(120);
   };
+  // The watcher runs when InDesign is idle (ADR-048): a busy InDesign delays the re-set, so wait for it (up to 8 s).
+  const resetAfter = async (count: number) => {
+    for (let k = 0; k < 160 && hooks.watchInfo().log.length <= count; k++) await wait(50);
+    await idle();
+  };
   try {
     doc.viewPreferences.properties = { horizontalMeasurementUnits: id.MeasurementUnits.POINTS, verticalMeasurementUnits: id.MeasurementUnits.POINTS };
     const frame = doc.pages.item(0).textFrames.add({ geometricBounds: [40, 40, 760, 300] });
@@ -366,8 +372,7 @@ async function typingTest(hooks: DevHooks, whole: boolean): Promise<unknown> {
       hooks.typed(at);
       await wait(60);
     }
-    await wait(700);
-    await idle();
+    await resetAfter(quiet);
     step('word typed, re-set done');
     const afterWord = hooks.watchInfo().log.slice(quiet);
     // A Return where the re-set put the cursor back, then the pause.
@@ -376,14 +381,13 @@ async function typingTest(hooks: DevHooks, whole: boolean): Promise<unknown> {
     step('Return');
     story.insertionPoints.item(at).contents = '\r';
     hooks.typed(at + 1);
-    await wait(700);
-    await idle();
+    await resetAfter(quiet + afterWord.length);
     const afterReturn = hooks.watchInfo().log.slice(quiet + afterWord.length);
     // Cmd+Z: takes back the Return and its re-set together, and no new re-set follows.
     step('undo');
     const undoName = String(doc.undoName);
     doc.undo();
-    await wait(700);
+    await wait(1500);
     await idle();
     const afterUndo = hooks.watchInfo().log.slice(quiet + afterWord.length + afterReturn.length);
     // Lines of the typed-in paragraph InDesign broke on its own (the others outside the preview are InDesign's).
