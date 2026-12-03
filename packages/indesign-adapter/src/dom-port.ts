@@ -489,15 +489,20 @@ export class DomPort implements Port {
 
   readonly doc: Any;
   readonly story: Any;
-  readonly layer: Any;
+  /** The control layer, or how to make it: only the teeth (old live steering) need it. */
+  private layerSource: Any | (() => Any);
+  get layer(): Any {
+    if (typeof this.layerSource === 'function') this.layerSource = this.layerSource();
+    return this.layerSource;
+  }
 
   /** Work on these paragraphs only (a preview on a selection); the others are left as they are. */
   only: { from: number; to: number } | undefined;
 
-  constructor(doc: Any, story: Any, layer: Any) {
+  constructor(doc: Any, story: Any, layer: Any | (() => Any)) {
     this.doc = doc;
     this.story = story;
-    this.layer = layer;
+    this.layerSource = layer;
     // Only keep results of the current probe version: before version 2 probing returned nothing in a
     // story Fix Settings had touched (Hyphenate Last Word), and those empty results were cached.
     const stored = parseJson<Record<string, Record<string, number[]>>>(doc.extractLabel(PROBE_LABEL)) ?? {};
@@ -1442,10 +1447,10 @@ export class DomPort implements Port {
 
   private scratchFrame(para: Any, language?: string): Any {
     if (!this.scratch?.isValid) {
-      const page = this.doc.pages.item(0);
-      const [, , , right] = page.bounds.map(Number);
-      // On the pasteboard to the right of the first page, on the control layer.
-      this.scratch = page.textFrames.add({ geometricBounds: [0, right + 200, 100, right + 2200], itemLayer: this.layer, contents: 'x' });
+      // In the hidden measuring document, below its measuring frame (2026-12-03): the designer saw the probe frame appear
+      // and vanish on the pasteboard of their own document, and its layer in the Layers panel.
+      this.benchFrame();
+      this.scratch = this.bench.pages.item(0).textFrames.add({ geometricBounds: [15010, 0, 15090, 2000], contents: 'x' });
       this.scratch.textFramePreferences.properties = { insetSpacing: [0, 0, 0, 0], ignoreWrap: true };
     }
     const all = this.scratch.parentStory.texts.item(0);

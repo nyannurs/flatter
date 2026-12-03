@@ -535,7 +535,7 @@ function previewBody(story: Any, settings: ApplySettings, scope: { from: number;
   removeBands(doc, String(story.id));
   const tFix = Date.now();
   if (fixSettings) fixSettingsInPlace(story, state, scope);
-  const port = new DomPort(doc, story, controlLayer(doc));
+  const port = new DomPort(doc, story, () => controlLayer(doc));
   port.only = scope;
   if (state.tracking) port.baseTracking = { ...state.tracking };
   if (state.scale) port.baseScale = { ...state.scale };
@@ -954,7 +954,7 @@ export function startWholeStory(story: Any, settings: ApplySettings = {}): Whole
       // A live rag (a preview) gives way: its teeth and strips go, its tracking is reset before measuring.
       removeTeeth(doc, story);
       removeBands(doc, String(story.id));
-      port = new DomPort(doc, story, controlLayer(doc));
+      port = new DomPort(doc, story, () => controlLayer(doc));
       // The tracking was reset to these bases above (resetTrackingTo): only record them, no second round of writes.
       if (state.tracking) port.baseTracking = { ...state.tracking };
       if (state.scale) port.baseScale = { ...state.scale };

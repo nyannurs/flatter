@@ -34,6 +34,7 @@ import {
   type PreviewLine,
   type WholeStoryJob,
 } from '@flatter/indesign-adapter';
+import { pointerRecent, trackPointer } from './pointer.ts';
 import { startDevChannel } from './dev.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1234,11 +1235,29 @@ function flushTyping(): void {
   resetTyped(w, false);
 }
 
+/** What the watcher's checks cost (dev: `watch` command). */
+const pollStats = { n: 0, total: 0, max: 0, last: 0 };
+
 function pollTyping(): void {
   const w = state.watch;
   if (!w) return;
   w.timer = setTimeout(pollTyping, WATCH_MS);
   if (state.busy || state.job) return;
+  // The mouse is in the panel: nobody is typing in the document, and calls into InDesign now can swallow a click.
+  if (pointerRecent()) return;
+  const t0 = Date.now();
+  try {
+    pollOnce(w);
+  } finally {
+    const ms = Date.now() - t0;
+    pollStats.n++;
+    pollStats.total += ms;
+    pollStats.max = Math.max(pollStats.max, ms);
+    pollStats.last = ms;
+  }
+}
+
+function pollOnce(w: Watch): void {
   const now = Date.now();
   try {
     if (!w.story.isValid) return stopWatching();
@@ -1387,6 +1406,7 @@ function listenForSelection(): void {
 }
 
 function init(): void {
+  trackPointer();
   // A measuring document left open (a reload of the panel, an older build) closes now (2026-12-03).
   closeStrayBenches();
   for (const id of ['zone', 'band', 'maxHyph', 'senseBal', 'trackMax', 'wordMin', 'wordMax', 'glyphMax']) {
@@ -1453,7 +1473,7 @@ function init(): void {
       typed: (cursor: number | undefined) => {
         devCursor = cursor;
       },
-      watchInfo: () => ({ cursor: devCursor, watching: !!state.watch, storyId: state.watch?.storyId, log: state.watch?.log ?? [], benchOpen: state.watch?.benchOpen, status: String($('status')?.textContent ?? '') }),
+      watchInfo: () => ({ poll: { ...pollStats, mean: pollStats.n ? pollStats.total / pollStats.n : 0 }, cursor: devCursor, watching: !!state.watch, storyId: state.watch?.storyId, log: state.watch?.log ?? [], benchOpen: state.watch?.benchOpen, status: String($('status')?.textContent ?? '') }),
       applyWhole,
       ui: (cmd: Any) => {
         if (cmd.glyph !== undefined) $('glyphMax').value = Number(cmd.glyph);

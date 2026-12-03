@@ -13,6 +13,7 @@
  */
 import { benchLog, DomPort, keptBenchState, liveUpdate, liveVerify, openSession, removeFlatter } from '@flatter/indesign-adapter';
 import { runBench, type BenchConfig } from './bench.ts';
+import { pointerRecent } from './pointer.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -47,7 +48,7 @@ export interface DevHooks {
   tickInfo: () => { lastTickMs?: number; report: string; status: string; meta: string };
   /** Live typing (ADR-044): where the cursor is after a simulated keystroke (a hidden document has no selection). */
   typed: (cursor: number | undefined) => void;
-  watchInfo: () => { cursor?: number; watching: boolean; storyId?: string; log: { ms: number; paragraphs: string; loose: number; missed: number; timings?: Record<string, number> }[]; benchOpen?: boolean; status: string };
+  watchInfo: () => { poll?: { n: number; total: number; max: number; last: number; mean: number }; cursor?: number; watching: boolean; storyId?: string; log: { ms: number; paragraphs: string; loose: number; missed: number; timings?: Record<string, number> }[]; benchOpen?: boolean; status: string };
   applyWhole: () => void;
 }
 
@@ -55,7 +56,7 @@ export function startDevChannel(hooks?: DevHooks): void {
   const { app } = require('indesign');
   let busy = false;
   setInterval(async () => {
-    if (busy) return;
+    if (busy || pointerRecent()) return;
     const raw = app.extractLabel('flatter-dev-command');
     if (!raw) return;
     app.insertLabel('flatter-dev-command', '');
@@ -70,6 +71,7 @@ export function startDevChannel(hooks?: DevHooks): void {
         hooks.showAlarm('Demo: this is how the compatibility alarm looks.', ['Lines set where Flatter steers them: 3 of 40 lines as planned'], 'demo details');
         result = hooks.alarmState();
       } else if (cmd.cmd === 'panel-state' && hooks) result = hooks.alarmState();
+      else if (cmd.cmd === 'watch' && hooks) result = { ...hooks.watchInfo(), log: undefined };
       else if (cmd.cmd === 'recovery' && hooks) result = await recovery(hooks);
       else if (cmd.cmd === 'bench') result = bench(cmd);
       else if (cmd.cmd === 'ui' && hooks) result = hooks.ui(cmd);
