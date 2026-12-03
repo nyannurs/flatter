@@ -38,6 +38,12 @@
   .ok { color: #2d9d4f; }
   .bad { color: #d7a015; }
   .err { color: #e34850; }
+  /* InDesign's light and lightest interface themes: darker status colours, readable on a pale panel (audit 2026-12-04). */
+  @media (prefers-color-scheme: light), (prefers-color-scheme: lightest) {
+    .ok { color: #1e7a3b; }
+    .bad { color: #8f6100; }
+    .err { color: #c9252d; }
+  }
   #meta { min-height: 2.6em; }
   #details { margin: 2px 0 0; }
   .toggle { cursor: pointer; margin-top: 8px; }

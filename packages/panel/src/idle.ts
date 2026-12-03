@@ -22,15 +22,21 @@ export interface IdleLoop {
   restarts: () => number;
 }
 
-/** No call for this long while the panel's own timers run: the task is made again. */
+/**
+ * No call for this long while the panel's own timers run: the task is made again. The wait doubles after each remake
+ * up to a minute (a held key or a modal dialog also withholds idle calls) and starts over once the task runs.
+ */
 const STALE_MS = 4000;
+const STALE_MAX_MS = 60000;
 
 export function idleLoop(name: string, sleep: number, tick: () => void): IdleLoop {
   const { app } = require('indesign');
   let last = Date.now();
   let restarts = 0;
+  let stale = STALE_MS;
   const run = () => {
     last = Date.now();
+    stale = STALE_MS;
     try {
       tick();
     } catch {
@@ -59,9 +65,10 @@ export function idleLoop(name: string, sleep: number, tick: () => void): IdleLoo
     const now = Date.now();
     const blocked = now - checked > STALE_MS;
     checked = now;
-    if (blocked || now - last < STALE_MS) return;
+    if (blocked || now - last < stale) return;
     try {
       restarts++;
+      stale = Math.min(STALE_MAX_MS, stale * 2);
       make();
     } catch {
       /* InDesign is quitting */

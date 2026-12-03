@@ -4,11 +4,13 @@
 
 **Beautiful ragged text in InDesign.**
 
-Flatter is a plugin for Adobe InDesign that gives ragged text (Flattersatz) an even, deliberate edge. Pick a strict long, short, long, short rhythm (**Aesthetic**) or a calm rag tuned for reading (**Functional**). Flatter chooses every line break for you, hyphenates carefully, and keeps phrases together. Left- and right-aligned text, German and English.
+Flatter is a plugin for Adobe InDesign that gives ragged text (Flattersatz) an even, deliberate edge. Pick a strict long, short, long, short rhythm (**Aesthetic**) or a calm rag tuned for reading (**Functional**). Flatter chooses every line break for you, hyphenates carefully, keeps phrases together and can place every line end exactly on its edge. Keep editing afterwards: Flatter re-sets the paragraph you type in. Left- and right-aligned text, German and English.
 
 ### [⬇ Download Flatter](https://github.com/nyannurs/flatter/releases/latest/download/Flatter.ccx)
 
 Version 0.8.0 · Mac · English InDesign 2026 or newer
+
+Live editing after Apply, the word-space limits and invisible measuring arrive with version 0.9.
 
 ## AI Disclaimer
 
@@ -29,28 +31,47 @@ That's it. To update later, download the new version and double-click it the sam
 
 ## Use
 
-Flatter works in two steps: try your settings on a few paragraphs, then set the whole story.
+Flatter works in two steps: try your settings on a few paragraphs, then set the whole story. After that you can keep editing the text and Flatter keeps up.
 
 1. **Click into a text frame** (or put the cursor in the text).
-2. Press **Preview**. Flatter sets up to five paragraphs (or the paragraphs you selected) and shows them live.
-3. **Adjust** the settings from top to bottom. The previewed text changes as you drag.
-   - **Hyphenation**: Safe or Normal, how many hyphenated lines in a row, and **Keep phrases together** (no line ending on "the", "a", "der" or a number without its unit). Shape ↔ Sense decides how much the shape may give way to that. **No repeated first words** and **No dash at line start** keep line starts clean.
-   - **Rag**: Aesthetic or Functional. **Align line ends exactly** nudges letter and word spacing a tiny bit so every line ends exactly where it should. **Glyph scaling** (off by default) may also widen or narrow the letters by up to a few percent when spacing alone is not enough.
-   - **Rag zone**: how far short lines end from the edge, also shown in ems. **Band**: how precisely lines hit their position.
-   - **Presets** (at the top): save your settings under a name and pick them again later.
-4. Press **Apply to whole story**. Flatter sets every paragraph with these settings and shows a progress bar. You can keep working in InDesign or press **Cancel**.
+2. Press **Preview**. Flatter sets up to five paragraphs (or the paragraphs you selected) right in your text.
+3. **Adjust** the settings from top to bottom. The previewed paragraphs change as you drag.
+4. Press **Apply to whole story**. Flatter sets every paragraph with these settings. Long stories show a progress bar; you can keep working in InDesign or press **Cancel**.
+5. **Keep editing.** While the Flatter panel is open and your cursor is in the story, Flatter re-sets the paragraph you typed in about a third of a second after you stop typing. A Return, a paste or a deletion across paragraphs works too.
 
-**Undo:** every action is a single Cmd+Z.
+**Undo:** every action is a single Cmd+Z. After typing, one Cmd+Z takes back your typing and Flatter's re-set together.
+
+### The settings
+
+- **Presets** (at the top): save your settings under a name and pick them again later.
+- **Hyphenation**
+  - **Safe** or **Normal**: Safe only divides words where the division is clearly right. Normal also allows divisions that are correct but less elegant.
+  - **Hyphens in a row**: at most 1 to 3 hyphenated lines in a row.
+  - **Keep phrases together**: no line ending on "the", "a", "der" or a number without its unit. **Shape ↔ Sense** decides how much the rag may give way for that.
+  - **No repeated first words** and **No dash at line start** keep line starts clean.
+- **Rag**
+  - **Aesthetic**: a strict long, short, long, short rhythm. **Functional**: a calm rag tuned for reading, without a fixed rhythm.
+  - **Align line ends exactly**: Flatter nudges letter and word spacing a tiny bit so every line ends exactly where it should. Its limits:
+    - **Letter tracking ±**: how much the letter spacing of a line may change, in thousandths of an em.
+    - **Word spaces minimum %** and **maximum %**: how narrow and how wide a word space may get, like InDesign's Justification settings. Flatter keeps neighbouring lines' spacing similar, so the texture stays even.
+    - **Glyph scaling ±%** (off by default): the letters may also get a few percent wider or narrower when spacing alone is not enough.
+  - **Rag zone**: how far short lines end from the edge, also shown in ems. **Band** (Aesthetic) or **Flutter** (Functional): how precisely lines hit their position.
+  - **Start long / short / Auto**, **Strict / Soft** and **Rhythm across paragraphs** fine-tune the Aesthetic rhythm.
 
 **Language:** Flatter hyphenates each word by the dictionary language you assigned in InDesign (Character or Paragraph panel). Its own rules cover German and English; other languages use InDesign's hyphenation only.
 
-**Remove rag** takes Flatter off a story and puts every setting back the way it was.
+**Nothing extra in your document:** Flatter measures in a hidden document of its own. Your document gets no helper frames or layers, only the line breaks, hyphens and spacing of the rag.
 
 ## After Apply to whole story
 
-The whole story is **frozen**: its line breaks are fixed in the text, so it looks the same on every computer, in the PDF and for anyone who edits the file. Flatter never changes your words; the fixed breaks are marked and can always be taken out again.
+The whole story is **frozen**: its line breaks are fixed in the text, so it looks the same on every computer, in the PDF and for anyone who opens the file, with or without Flatter. Flatter never changes your words; its breaks and hyphens are marked (as the condition "Flatter frozen") and can always be taken out again.
 
-**To change the text or the rag later:** press **Unfreeze**, edit, then **Preview** and **Apply to whole story** again. Unfreeze and Remove rag still work after saving, reopening or editing the document.
+- **Edit with the panel open** and Flatter re-sets what you changed (see step 5).
+- **Edited without the panel** (or on a computer without Flatter)? Click into the story and press **Preview** on the paragraphs that need it, then **Apply to whole story** again.
+- **Unfreeze** takes all of Flatter's fixed breaks out of the story; the text flows as InDesign sets it.
+- **Remove rag** takes Flatter off a story and puts every setting back the way it was.
+
+Unfreeze and Remove rag still work after saving, reopening or editing the document.
 
 ## Something's not working?
 
@@ -113,10 +134,10 @@ npm run package         # release build → dist/Flatter-<version>.ccx and dist/
 | `packages/core` | line-break solver (pure TypeScript) |
 | `packages/hyphenation` | patterns, German analyser, Sinneinheiten |
 | `packages/indesign-adapter` | plan, steer, read back; InDesign DOM |
-| `packages/panel` | the UXP panel |
+| `packages/panel` | the UXP panel (watcher for live editing runs as an InDesign idle task) |
 | `packages/simulator` | SVG simulator and playground |
 | `tools/indesign` | scripts and tests that run inside InDesign |
 
-More: [plan](docs/plan.md), [progress log](docs/progress.md), [decisions](docs/decisions.md), [InDesign findings](docs/spike-results.md), [audit](docs/audit-2026-11.md), working notes in `CLAUDE.md`. Licence: [PolyForm Shield 1.0.0](LICENSE.md); third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+More: [plan](docs/plan.md), [progress log](docs/progress.md), [decisions](docs/decisions.md), [InDesign findings](docs/spike-results.md), [audit](docs/audit-2026-12.md), working notes in `CLAUDE.md`. Licence: [PolyForm Shield 1.0.0](LICENSE.md); third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 </details>

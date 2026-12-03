@@ -20,6 +20,7 @@ import {
   keepBench,
   closeKeptBench,
   closeStrayBenches,
+  setBenchOwner,
   selfCheck,
   compatibilityAlarms,
   steeringFailed,
@@ -90,6 +91,8 @@ interface PanelState {
   /** Aesthetic (strict long/short) or functional rag (ADR-021). */
   style: 'aesthetic' | 'functional';
   /** What produced the latest result (for the alarm details). */
+  /** The settings the last Preview or slider tick wrote (a released slider repeats its last value). */
+  written?: string;
   lastAction: string;
   /** Steering failed and the story was measured again automatically; the first failure, for the alarm. */
   recovery?: { storyId: string; first: string };
@@ -328,6 +331,8 @@ function unfreeze(): void {
   // Like Remove: the story worked on, also with nothing selected (Escape after a Preview).
   const story = workingStory();
   if (!story || state.busy || !isFrozen(story)) return;
+  // Like Remove: a slider tick still waiting would set the rag again right after (audit 2026-12-04).
+  stopLive();
   try {
     stopWatching();
     const n = unfreezeFlatter(story);
@@ -346,8 +351,17 @@ function unfreeze(): void {
  * it uses only InDesign's hyphenation points, which Safe mode leaves out. The dictionary language itself is the
  * typographer's to assign in InDesign (the German / English buttons were removed, 2026-11-26).
  */
+/** The story (and paragraph count) whose language the note shows: reading it costs a call per paragraph. */
+let languageShown: { key: string; name: string } | undefined;
+
 function showLanguage(story: Any | undefined): void {
-  const name = story ? storyLanguage(story) : '';
+  let name = '';
+  if (story) {
+    // Every cursor move lands here: the language is read again only for another story or a new paragraph (audit 2026-12-04).
+    const key = `${storyKey(story)}:${Number(story.paragraphs.length)}`;
+    if (languageShown?.key !== key) languageShown = { key, name: storyLanguage(story) };
+    name = languageShown.name;
+  }
   $('langNow').textContent = name && name !== 'mixed' && !knownHyphenLanguage(name) ? `Language: ${name}. Flatter's own rules cover German and English; here it uses InDesign's hyphenation only in Normal mode.` : '';
 }
 
@@ -378,9 +392,7 @@ function readEm(story: Any | undefined): { measure: number; size: number } | und
       const para = story.paragraphs.item(0);
       if (!frame?.isValid || !para?.isValid) return undefined;
       const prefs = frame.textFramePreferences;
-      const [y1, x1, y2, x2] = asArray(frame.geometricBounds).map(Number);
-      void y1;
-      void y2;
+      const [, x1, , x2] = asArray(frame.geometricBounds).map(Number);
       const inset = asArray(prefs.insetSpacing).map(Number);
       const cols = Math.max(1, Number(prefs.textColumnCount) || 1);
       const gutter = Number(prefs.textColumnGutter) || 0;
@@ -407,11 +419,13 @@ function loadPresets(): Record<string, ApplySettings> {
   }
 }
 
-function storePresets(p: Record<string, ApplySettings>): void {
+function storePresets(p: Record<string, ApplySettings>): boolean {
   try {
     localStorage.setItem(PRESETS_KEY, JSON.stringify(p));
+    return true;
   } catch {
     setStatus('Presets could not be saved on this computer.', 'bad');
+    return false;
   }
 }
 
@@ -438,7 +452,7 @@ function savePreset(): void {
   const presets = loadPresets();
   const settings = settingsFromUI();
   presets[name] = settings;
-  storePresets(presets);
+  if (!storePresets(presets)) return;
   showPresets(name);
   state.preset = name;
   $('presetName').value = '';
@@ -461,7 +475,7 @@ function deletePreset(): void {
   if (!name) return;
   const presets = loadPresets();
   delete presets[name];
-  storePresets(presets);
+  if (!storePresets(presets)) return;
   state.preset = undefined;
   showPresets();
   setStatus(`Preset "${name}" deleted`, 'ok');
@@ -847,6 +861,7 @@ function apply(action = 'Preview', fresh = false): void {
       state.storyId = storyKey(story);
       state.scope = scopeKey(scope);
       state.preview = { storyId: storyKey(story), ...scope };
+      state.written = JSON.stringify(settingsFromUI());
       render(report.result, report.ms);
       updateUnfreezeButton(story);
       showTarget(story);
@@ -938,6 +953,7 @@ function lockPanel(locked: boolean): void {
   $('unfreeze').disabled = locked;
   if (!locked) {
     $('progress').style.display = 'none';
+    $('presetDelete').disabled = !state.preset;
     // Controls that depend on others (Phase with the functional style, Shape ↔ Sense) get their state back.
     syncLabels();
   }
@@ -1084,8 +1100,19 @@ function tick(): void {
       apply('re-measure after an edit (slider)');
       return;
     }
+    const settings = settingsFromUI();
+    const key = JSON.stringify(settings);
+    // Letting go of a slider sends its last value again: no second "Flatter: Adjust" step (audit 2026-12-04).
+    if (key === state.written) return;
+    // Keep phrases together is part of what Preview measures (the phrase costs): measure again (audit 2026-12-04).
+    if (state.written && JSON.parse(state.written).sense !== settings.sense) {
+      state.live = undefined;
+      apply('phrases setting changed');
+      return;
+    }
     const t0 = Date.now();
-    const report = previewUpdate(state.live, settingsFromUI(), !state.dragging);
+    const report = previewUpdate(state.live, settings, !state.dragging);
+    state.written = key;
     // Flatter's own writes are not typing.
     if (state.watch) resetBaseline(state.watch);
     state.dragging = true;
@@ -1160,7 +1187,7 @@ function cursorIn(story: Any): number | undefined {
     const first = Array.isArray(sel) ? sel[0] : sel?.[0];
     if (!first || !first.parentStory || storyKey(first.parentStory) !== storyKey(story)) return undefined;
     // Text only: a selected frame (Escape after typing) has a page-item index, not a story position (audit 2026-12-03).
-    if (first.constructorName === 'TextFrame' || first.parentStory === undefined) return undefined;
+    if (first.constructorName === 'TextFrame') return undefined;
     const index = Number(first.index);
     return Number.isFinite(index) ? index : undefined;
   } catch {
@@ -1331,6 +1358,16 @@ function resetTyped(w: Watch, settle = true): void {
     const to = Math.max(...marks);
     const r = resetEdited(story, undefined, { from, to, added }, cursor, LOOSE_AHEAD);
     if (!r) return;
+    // Paragraphs added or joined before or inside the preview move it: the sliders keep working on the same text
+    // (audit 2026-12-04).
+    const p = state.preview;
+    if (added && p && p.storyId === storyKey(story)) {
+      if (from < p.from) {
+        p.from = Math.max(0, p.from + added);
+        p.to = Math.max(p.from, p.to + added);
+      } else if (from <= p.to) p.to = Math.max(p.from, p.to + added);
+      if (state.storyId === p.storyId) state.scope = scopeKey(p);
+    }
     if (devStory?.isValid && r.cursor !== undefined) devCursor = r.cursor;
     const loose = r.followed.length;
     const ms = Date.now() - t0;
@@ -1417,7 +1454,9 @@ function listenForSelection(): void {
 }
 
 function init(): void {
-  // A measuring document left open (a reload of the panel, an older build) closes now (2026-12-03).
+  // Measuring documents carry the build's name: the release and the dev panel never close each other's (audit 2026-12-04).
+  setBenchOwner(typeof FLATTER_DEV !== 'undefined' && FLATTER_DEV ? 'flatter-dev' : 'flatter');
+  // A measuring document left open (a reload of the panel) closes now (2026-12-03).
   closeStrayBenches();
   for (const id of ['zone', 'band', 'maxHyph', 'senseBal', 'trackMax', 'wordMin', 'wordMax', 'glyphMax']) {
     $(id).addEventListener('input', onInput);

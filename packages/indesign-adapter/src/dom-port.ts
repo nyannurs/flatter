@@ -44,11 +44,12 @@ export function localNames(): LocalNames {
       const v = out[i];
       if (v && !v.startsWith('$ID/')) names[k] = v;
     });
+    // Kept only after a lookup that ran: a failed one is tried again next time (audit 2026-12-04).
+    localNamesCache = names;
   } catch {
-    /* keep the English names */
+    /* the English names, this time */
   }
   indesignNames.singleLineComposer = names.singleLineComposer;
-  localNamesCache = names;
   return names;
 }
 
@@ -369,14 +370,22 @@ function closeBench(doc: Any | undefined): void {
   }
 }
 
-/** Marks Flatter's measuring documents (2026-12-03). */
+/**
+ * Marks Flatter's measuring documents (2026-12-03) with the build that made them. The release panel, the dev panel and
+ * scripts each close only their own leftovers: two panels closing the same document both made InDesign quit (audit
+ * 2026-12-04). The panel names itself at start (`setBenchOwner`); scripts keep the default.
+ */
 const BENCH_LABEL = 'flatter-bench';
+const benchOwner = { name: 'flatter-script' };
+export function setBenchOwner(name: string): void {
+  benchOwner.name = name;
+}
 /** Ids of the measuring documents ports are measuring in right now: never closed as strays. */
 const benchesInUse = new Set<number>();
 
 /**
- * Close measuring documents nobody uses (2026-12-03): the designer found one left open with a window. Found by
- * Flatter's label, or (benches from before the label) by their never-saved 9200 × 15100 pt page.
+ * Close measuring documents nobody uses (2026-12-03): the designer found one left open with a window. Only ones this
+ * build labelled: an unlabelled one may belong to an older release still measuring in it.
  */
 export function closeStrayBenches(): number {
   let closed = 0;
@@ -384,10 +393,8 @@ export function closeStrayBenches(): number {
     for (const doc of asArray(indesign().app.documents.everyItem().getElements()) as Any[]) {
       try {
         if (!doc?.isValid || benchesInUse.has(Number(doc.id)) || closedBenches.has(Number(doc.id))) continue;
-        const labelled = String(doc.extractLabel(BENCH_LABEL)) === 'yes';
-        const shaped = !labelled && !doc.saved && Number(doc.documentPreferences.pageWidth) === 9200 && Number(doc.documentPreferences.pageHeight) === 15100;
-        if (!labelled && !shaped) continue;
-        benchLog.to?.(`bench close stray ${Number(doc.id)} ${labelled ? 'labelled' : 'shaped'}`);
+        if (String(doc.extractLabel(BENCH_LABEL)) !== benchOwner.name) continue;
+        benchLog.to?.(`bench close stray ${Number(doc.id)}`);
         closeBench(doc);
         closed++;
       } catch {
@@ -794,7 +801,21 @@ export class DomPort implements Port {
   private wrapObstacles(): Map<number, number[][]> {
     if (this.obstacles) return this.obstacles;
     const out = new Map<number, number[][]>();
-    const own = new Set(asArray(this.story.textContainers).map((f: Any) => Number(f.id)));
+    const containers = asArray(this.story.textContainers) as Any[];
+    const own = new Set(containers.map((f: Any) => Number(f.id)));
+    // Pages where every frame of this story ignores text wrap: no object narrows its lines there (audit 2026-12-04;
+    // Flatter no longer switches "Ignore Text Wrap" off).
+    const wrapped = new Set<number>();
+    const ignoring = new Set<number>();
+    for (const f of containers) {
+      try {
+        const page = Number(f.parentPage?.documentOffset);
+        if (f.textFramePreferences.ignoreWrap) ignoring.add(page);
+        else wrapped.add(page);
+      } catch {
+        /* a frame on the pasteboard */
+      }
+    }
     for (const layer of asArray(this.doc.layers.everyItem().getElements()) as Any[]) {
       const name = String(layer.name);
       if (name === CONTROL_LAYER || name === BAND_LAYER) continue;
@@ -805,9 +826,10 @@ export class DomPort implements Port {
           const mode = String(wrap.textWrapMode);
           if (mode === 'NONE' || mode === 'JUMP_OBJECT_TEXT_WRAP' || mode === 'NEXT_COLUMN_TEXT_WRAP' || wrap.inverse) continue;
           if (own.has(Number(it.id)) || !it.parentPage) continue;
+          const page = Number(it.parentPage.documentOffset);
+          if (ignoring.has(page) && !wrapped.has(page)) continue;
           const b = asArray(it.geometricBounds).map(Number);
           const off = asArray(wrap.textWrapOffset).map(Number);
-          const page = Number(it.parentPage.documentOffset);
           const boxes = out.get(page) ?? [];
           boxes.push([b[0]! - (off[0] ?? 0), b[1]! - (off[1] ?? 0), b[2]! + (off[2] ?? 0), b[3]! + (off[3] ?? 0)]);
           out.set(page, boxes);
@@ -1372,8 +1394,10 @@ export class DomPort implements Port {
     const id = this.id;
     // showingWindow as a plain argument: InDesign 2027 opens a window for { showingWindow: false } (2026-12-03).
     const bench = id.app.documents.add(false);
+    // Kept at once, so dispose closes it even when a setting below throws (audit 2026-12-04).
+    this.bench = bench;
     if (!this.disposed) benchesInUse.add(Number(bench.id));
-    bench.insertLabel(BENCH_LABEL, 'yes');
+    bench.insertLabel(BENCH_LABEL, benchOwner.name);
     bench.viewPreferences.horizontalMeasurementUnits = id.MeasurementUnits.POINTS;
     bench.viewPreferences.verticalMeasurementUnits = id.MeasurementUnits.POINTS;
     bench.documentPreferences.properties = { facingPages: false, pageWidth: 9200, pageHeight: 15100 };
@@ -1390,7 +1414,6 @@ export class DomPort implements Port {
     } catch {
       /* keep the defaults */
     }
-    this.bench = bench;
     this.benchText = bench.pages.item(0).textFrames.add({ geometricBounds: [0, 0, 15000, 9000], contents: 'x' });
     this.benchText.textFramePreferences.insetSpacing = [0, 0, 0, 0];
     return this.benchText;

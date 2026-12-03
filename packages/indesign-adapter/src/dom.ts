@@ -198,7 +198,8 @@ function readCurrentState(story: Any, edited?: { from: number; to: number }): { 
   if (state.scale) state.scale = scale.record;
   state.prints = now;
   // Current paragraphs found again in the record: they existed before the edit (only new ones may change hands).
-  return { state, lost: originals.lost + tracking.lost, matched: new Set(map.values()) };
+  // A paragraph whose originals and tracking were both lost counts once (audit 2026-12-04).
+  return { state, lost: Math.max(originals.lost, tracking.lost), matched: new Set(map.values()) };
 }
 
 /** Fix the settings the plugin needs, remembering the originals for Remove. */
@@ -206,7 +207,7 @@ function readCurrentState(story: Any, edited?: { from: number; to: number }): { 
  * Fix the settings Flatter needs and record the originals for Remove. A preview fixes only its own paragraphs
  * (2026-11-26: a preview on five paragraphs made a whole justified story left-aligned); Apply to whole story all.
  */
-function fixSettingsInPlace(story: Any, state: StoryState, only?: { from: number; to: number }): void {
+function fixSettingsInPlace(story: Any, state: StoryState, only?: { from: number; to: number }, teeth = false): void {
   const { paragraphIssues } = checkSettings(story, only);
   const paras = story.paragraphs;
   for (const issue of paragraphIssues) {
@@ -220,7 +221,9 @@ function fixSettingsInPlace(story: Any, state: StoryState, only?: { from: number
     state.storyOriginals.opticalMarginAlignment ??= true;
     story.storyPreferences.opticalMarginAlignment = false;
   }
-  for (const f of asArray(story.textContainers)) {
+  // Only the old teeth steering needs text wrap on (the teeth are wrap objects). Preview and Apply to whole story leave
+  // "Ignore Text Wrap" as the designer set it; the measuring skips wrap objects on such frames' pages (audit 2026-12-04).
+  if (teeth) for (const f of asArray(story.textContainers)) {
     if (f.textFramePreferences.ignoreWrap) {
       (state.storyOriginals.ignoreWrap ??= {})[String(f.id)] = true;
       f.textFramePreferences.ignoreWrap = false;
@@ -276,8 +279,27 @@ export function liveIsStale(live: LiveSession): boolean {
   return storySignature(live.story) !== live.signature;
 }
 
+/** Steps in a document's undo history, or undefined when it cannot be read. */
+function historyLength(doc: Any): number | undefined {
+  try {
+    const n = Number(doc.undoHistory.length);
+    return Number.isFinite(n) ? n : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function undoableMode<T>(name: string, mode: 'entire' | 'merge', fn: () => T, doc?: Any): T {
   const id = indesign();
+  // A step that failed before changing the document adds nothing to its history: undoing then would take back the
+  // designer's previous step, often an earlier "Flatter: Preview" of the same name (audit 2026-12-04).
+  let target: Any;
+  try {
+    target = doc ?? id.app.activeDocument;
+  } catch {
+    target = undefined;
+  }
+  const before = target ? historyLength(target) : undefined;
   let result: T | undefined;
   let error: unknown;
   let failed = false;
@@ -298,7 +320,8 @@ function undoableMode<T>(name: string, mode: 'entire' | 'merge', fn: () => T, do
   );
   if (failed) {
     // Ticks merge into the previous step: rolling back would discard the whole Apply.
-    if (mode === 'entire') rollBack(name, doc);
+    const after = target?.isValid ? historyLength(target) : undefined;
+    if (mode === 'entire' && (before === undefined || after === undefined || after > before)) rollBack(name, doc);
     throw error;
   }
   return result as T;
@@ -316,7 +339,7 @@ export function openSession(story: Any, settings: ApplySettings = {}, opts: { fi
     const state: StoryState = readCurrentState(story)?.state ?? { version: 1, settings, originals: {}, storyOriginals: {}, appliedAt: '' };
     state.settings = settings;
     const tFix = Date.now();
-    if (opts.fixSettings !== false) fixSettingsInPlace(story, state, opts.paragraphs);
+    if (opts.fixSettings !== false) fixSettingsInPlace(story, state, opts.paragraphs, true);
     const fixMs = Date.now() - tFix;
     const layer = controlLayer(doc);
     const port = new DomPort(doc, story, layer);
@@ -733,7 +756,9 @@ function removeTeeth(doc: Any, story: Any): number {
 }
 
 /** Remove Flatter from a story: teeth, label, and every setting it changed. One undo step. */
-export function removeFlatter(story: Any): { teethRemoved: number; settingsRestored: number; paragraphsNotFound: number } {
+export function removeFlatter(story: Any): { teethRemoved: number; settingsRestored: number; paragraphsNotFound: number; nothing?: boolean } {
+  // Nothing of Flatter's here: no undo step, no label written, the document stays unchanged (audit 2026-12-04).
+  if (!readState(story) && !frozenCharactersIn(story)) return { teethRemoved: 0, settingsRestored: 0, paragraphsNotFound: 0, nothing: true };
   return undoable('Flatter: Remove', () => {
     const doc = story.parent;
     // Paragraphs found again first (before Unfreeze saves the mapped record), then the fixed line breaks go.
@@ -917,6 +942,8 @@ export function startWholeStory(story: Any, settings: ApplySettings = {}): Whole
   const takeBack = (): boolean => {
     if (!opened) return true;
     opened = false;
+    // The document was closed between steps: nothing left to take back (audit 2026-12-04).
+    if (!story.isValid) return true;
     const doc = story.parent;
     if (String(doc.undoName) === WHOLE_STORY_UNDO) {
       doc.undo();
@@ -934,6 +961,8 @@ export function startWholeStory(story: Any, settings: ApplySettings = {}): Whole
     phase = 'done';
     // A failed first step rolled its own undo step back (undoable).
     takeBack();
+    // A story closed or deleted meanwhile is the designer's doing, not an InDesign incompatibility.
+    if (!story.isValid) throw new FlatterUserError('The document or story was closed while the whole story was being set.');
     throw e;
   };
 
@@ -1080,6 +1109,8 @@ function unfreezeInPlace(story: Any, given?: StoryState): number {
   const state = given ?? readCurrentState(story)?.state;
   const cond = story.parent.conditions.itemByName(FROZEN_CONDITION);
   let removed = 0;
+  // Text copied out of a Flatter story carries its breaks and hyphens but no record: Remove takes them out too.
+  if (cond.isValid && !state) removed = removeByCondition(story, cond);
   if (cond.isValid && (state?.frozen || state?.baked)) {
     // Tracking back to each paragraph's base first: removing characters from text split into thousands of tracking
     // ranges cost about 30 ms each, from whole paragraphs a few (2026-11-19).
@@ -1132,6 +1163,18 @@ function withGrep<T>(cond: Any, fn: (app: Any) => T, findWhat = '[\\n-]'): T {
   const app = indesign().app;
   const NOTHING = indesign().NothingEnum.NOTHING;
   const saved = { find: app.findGrepPreferences.properties, change: app.changeGrepPreferences.properties };
+  // The designer's Find/Change options must not hide Flatter's characters (locked stories or layers, hidden layers,
+  // master pages, footnotes): old breaks left in place would be measured as forced breaks (audit 2026-12-04).
+  const options: Record<string, unknown> = {};
+  const pin = { includeLockedStoriesForFind: true, includeLockedLayersForFind: true, includeHiddenLayers: true, includeMasterPages: true, includeFootnotes: true };
+  for (const [k, v] of Object.entries(pin)) {
+    try {
+      options[k] = app.findChangeGrepOptions[k];
+      app.findChangeGrepOptions[k] = v;
+    } catch {
+      /* not in this InDesign */
+    }
+  }
   try {
     app.findGrepPreferences = NOTHING;
     app.changeGrepPreferences = NOTHING;
@@ -1141,6 +1184,13 @@ function withGrep<T>(cond: Any, fn: (app: Any) => T, findWhat = '[\\n-]'): T {
   } finally {
     app.findGrepPreferences = NOTHING;
     app.changeGrepPreferences = NOTHING;
+    for (const [k, v] of Object.entries(options)) {
+      try {
+        app.findChangeGrepOptions[k] = v;
+      } catch {
+        /* read-only */
+      }
+    }
     for (const [prefs, props] of [[app.findGrepPreferences, saved.find], [app.changeGrepPreferences, saved.change]] as const) {
       for (const [k, v] of Object.entries(props ?? {})) {
         try {
@@ -1150,6 +1200,17 @@ function withGrep<T>(cond: Any, fn: (app: Any) => T, findWhat = '[\\n-]'): T {
         }
       }
     }
+  }
+}
+
+/** Whether this story has characters with Flatter's condition (one GREP find). */
+function frozenCharactersIn(story: Any): boolean {
+  try {
+    const cond = story.parent.conditions.itemByName(FROZEN_CONDITION);
+    if (!cond.isValid) return false;
+    return withGrep(cond, () => asArray(story.findGrep()).length > 0);
+  } catch {
+    return false;
   }
 }
 
