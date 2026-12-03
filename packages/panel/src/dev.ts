@@ -50,6 +50,8 @@ export interface DevHooks {
   typed: (cursor: number | undefined) => void;
   watchInfo: () => { poll?: { n: number; total: number; max: number; last: number; mean: number; idle: boolean; restarts: number; gapMax: number; gapsOver300: number; gapMedian: number }; cursor?: number; watching: boolean; storyId?: string; log: { ms: number; paragraphs: string; loose: number; missed: number; timings?: Record<string, number> }[]; benchOpen?: boolean; status: string };
   applyWhole: () => void;
+  /** New version line (ADR-050): show it for a given release tag (or the cached one). */
+  update: (tag?: string) => unknown;
 }
 
 export function startDevChannel(hooks?: DevHooks): void {
@@ -72,6 +74,7 @@ export function startDevChannel(hooks?: DevHooks): void {
         hooks.showAlarm('Demo: this is how the compatibility alarm looks.', ['Lines set where Flatter steers them: 3 of 40 lines as planned'], 'demo details');
         result = hooks.alarmState();
       } else if (cmd.cmd === 'panel-state' && hooks) result = hooks.alarmState();
+      else if (cmd.cmd === 'update' && hooks) result = hooks.update(cmd.tag);
       else if (cmd.cmd === 'watch' && hooks) result = { ...hooks.watchInfo(), log: undefined };
       else if (cmd.cmd === 'recovery' && hooks) result = await recovery(hooks);
       else if (cmd.cmd === 'bench') result = bench(cmd);

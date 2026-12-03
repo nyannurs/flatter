@@ -68,6 +68,17 @@
     }
   ],
   "requiredPermissions": {
-    "clipboard": "readAndWrite"
+    "clipboard": "readAndWrite",
+    "network": {
+      "domains": [
+        "https://api.github.com"
+      ]
+    },
+    "launchProcess": {
+      "schemes": [
+        "https"
+      ],
+      "extensions": []
+    }
   }
 }

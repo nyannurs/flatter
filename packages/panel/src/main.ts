@@ -36,6 +36,7 @@ import {
   type WholeStoryJob,
 } from '@flatter/indesign-adapter';
 import { idleLoop, type IdleLoop } from './idle.ts';
+import { checkDue, isNewer, LATEST_RELEASE_API, RELEASES_PAGE, tagFrom, type UpdateCache } from './update.ts';
 import { startDevChannel } from './dev.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1453,6 +1454,59 @@ function listenForSelection(): void {
   }
 }
 
+// --- New version available (ADR-050) --------------------------------------------------------------
+
+const UPDATE_KEY = 'flatter-update';
+
+function readUpdateCache(): UpdateCache | undefined {
+  try {
+    const v = JSON.parse(localStorage.getItem(UPDATE_KEY) ?? 'null');
+    return v && typeof v.checkedAt === 'number' ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Show the line when the release tag is newer than this build; hide it otherwise. */
+function showUpdate(tag: string | undefined): void {
+  const el = $('update');
+  const newer = !!tag && isNewer(tag, FLATTER_VERSION);
+  el.textContent = newer ? `New version ${tag!.replace(/^v/, '')} available` : '';
+  el.style.display = newer ? '' : 'none';
+}
+
+/**
+ * Ask GitHub for the latest release, at most once a day (the answer is kept in the panel's storage). Quietly does
+ * nothing offline, when GitHub refuses (rate limit) or when the request is not allowed.
+ */
+async function checkForUpdate(): Promise<void> {
+  const cache = readUpdateCache();
+  showUpdate(cache?.latest);
+  if (!checkDue(cache, Date.now())) return;
+  try {
+    const res = await fetch(LATEST_RELEASE_API, { headers: { Accept: 'application/vnd.github+json' } });
+    const tag = res.ok ? tagFrom(await res.json()) : undefined;
+    const next: UpdateCache = { checkedAt: Date.now(), latest: tag ?? cache?.latest };
+    try {
+      localStorage.setItem(UPDATE_KEY, JSON.stringify(next));
+    } catch {
+      /* asked again next start */
+    }
+    showUpdate(next.latest);
+  } catch {
+    /* offline: the line stays as it was */
+  }
+}
+
+/** The GitHub page with the download, in the designer's browser. */
+function openReleases(): void {
+  try {
+    void require('uxp').shell.openExternal(RELEASES_PAGE, 'Flatter opens its download page on GitHub.');
+  } catch {
+    setStatus(`Download the new version from ${RELEASES_PAGE}`, 'ok');
+  }
+}
+
 function init(): void {
   // Measuring documents carry the build's name: the release and the dev panel never close each other's (audit 2026-12-04).
   setBenchOwner(typeof FLATTER_DEV !== 'undefined' && FLATTER_DEV ? 'flatter-dev' : 'flatter');
@@ -1512,6 +1566,9 @@ function init(): void {
     while (el && el.id !== 'report' && !el.dataset?.l) el = el.parentElement;
     if (el?.dataset?.l !== undefined) jumpTo(Number(el.dataset.p), Number(el.dataset.l));
   });
+  $('update').addEventListener('click', openReleases);
+  // A few seconds after start, so the first selection and Preview never wait for the network.
+  setTimeout(() => void checkForUpdate(), 4000);
   listenForSelection();
   syncLabels();
   onSelectionChanged();
@@ -1521,6 +1578,10 @@ function init(): void {
       alarmState,
       typed: (cursor: number | undefined) => {
         devCursor = cursor;
+      },
+      update: (tag?: string) => {
+        showUpdate(tag ?? readUpdateCache()?.latest);
+        return { shown: String($('update').textContent ?? ''), cache: readUpdateCache() };
       },
       watchInfo: () => ({ poll: { ...pollStats, at: undefined, gaps: undefined, gapMax: Math.max(0, ...pollStats.gaps), gapsOver300: pollStats.gaps.filter((g) => g > 300).length, gapMedian: [...pollStats.gaps].sort((a, b) => a - b)[pollStats.gaps.length >> 1] ?? 0, mean: pollStats.n ? pollStats.total / pollStats.n : 0, idle: watcher().idle, restarts: watcher().restarts() }, cursor: devCursor, watching: !!state.watch, storyId: state.watch?.storyId, log: state.watch?.log ?? [], benchOpen: state.watch?.benchOpen, status: String($('status')?.textContent ?? '') }),
       applyWhole,

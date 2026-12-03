@@ -102,6 +102,7 @@ Open the Creative Cloud app → **Manage Plugins** (in the app's menu or under S
 - Works with left- and right-aligned text, text wrap around images, indents, drop caps, columns, threaded frames and InDesign's special characters.
 - Tested on Mac with English InDesign 2026 and 2027. Windows and other InDesign languages should work but are untested.
 - Not on the Adobe Marketplace yet, which is why Creative Cloud shows a warning when you install it.
+- Once a day Flatter asks GitHub whether a newer version exists and then shows **New version available** under its name; click it for the download page. It sends nothing else and never installs anything by itself.
 - Found a bug or have an idea? [Open an issue](../../issues/new).
 
 ## Show me your work
