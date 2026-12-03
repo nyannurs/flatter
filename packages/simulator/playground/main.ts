@@ -109,7 +109,9 @@ function render(keepInfo = false): void {
   $<HTMLInputElement>('senseBal').disabled = !checked('sense');
   $('trackMaxOut').textContent = `±${num('trackMax')}/1000 em`;
   $<HTMLInputElement>('trackMax').disabled = !checked('tracking');
-  $('wordMaxOut').textContent = `±${num('wordMax')} %`;
+  $('wordMinOut').textContent = `${num('wordMin')} %`;
+  $('wordMaxOut').textContent = `${num('wordMax')} %`;
+  $<HTMLInputElement>('wordMin').disabled = !checked('tracking');
   $<HTMLInputElement>('wordMax').disabled = !checked('tracking');
   // Functional style draws one zone in the long band's colour.
   $('cLongName').textContent = functionalStyle ? 'Zone' : 'Long band';
@@ -132,7 +134,8 @@ function render(keepInfo = false): void {
     sense: checked('sense'),
     senseBalance: num('senseBal') / 100,
     tracking: { enabled: checked('tracking'), mode: 'precise', max: num('trackMax') },
-    wordSpaceShare: num('wordMax') / 100,
+    wordSpaceShare: (num('wordMax') - 100) / 100,
+    wordSpaceMinShare: (100 - num('wordMin')) / 100,
   });
   const shownResult = showAfter ? result : { ...result, paragraphs: result.paragraphs.map((p) => ({ ...p, plan: plainVariant(p.items, p.settings, p.plan)?.plan ?? p.plan })) };
   const s = summarise(shownResult);
@@ -270,7 +273,7 @@ secsInput.addEventListener('input', () => {
   watching.start = now - done * watching.duration;
 });
 
-for (const id of ['chars', 'size', 'z', 'band', 'maxHyph', 'senseBal', 'trackMax', 'wordMax', ...Object.keys(COLOR_INPUTS)]) $(id).addEventListener('input', schedule);
+for (const id of ['chars', 'size', 'z', 'band', 'maxHyph', 'senseBal', 'trackMax', 'wordMin', 'wordMax', ...Object.keys(COLOR_INPUTS)]) $(id).addEventListener('input', schedule);
 for (const id of ['style', 'phase', 'mode', 'continuous', 'noHyph', 'hyphMode', 'sense', 'tracking', 'bands', 'markers']) $(id).addEventListener('change', schedule);
 textArea.addEventListener('input', () => {
   textEdited = true;

@@ -65,7 +65,7 @@ interface PanelState {
   preset?: string;
   /** The target story's measure and type size, for the rag depth in ems. */
   em?: { measure: number; size: number };
-  emStory?: number;
+  emStory?: string;
   live?: PreviewSession;
   /** The previewed lines as set, for the line-end diagram. */
   lines?: PreviewLine[];
@@ -74,8 +74,8 @@ interface PanelState {
   /** Input arrived while busy: run one more tick afterwards. */
   pending: boolean;
   /** Apply failed for this story: do not retry on every slider tick. */
-  failed?: { storyId: number };
-  storyId?: number;
+  failed?: { storyId: string };
+  storyId?: string;
   dragging: boolean;
   tickTimer?: ReturnType<typeof setTimeout>;
   verifyTimer?: ReturnType<typeof setTimeout>;
@@ -90,11 +90,11 @@ interface PanelState {
   /** What produced the latest result (for the alarm details). */
   lastAction: string;
   /** Steering failed and the story was measured again automatically; the first failure, for the alarm. */
-  recovery?: { storyId: number; first: string };
+  recovery?: { storyId: string; first: string };
   /** The paragraphs the live session works on: "" for the whole story, "3-7" for a preview on a selection. */
   scope?: string;
   /** The previewed paragraphs, kept when the text is deselected (Escape, a click elsewhere) until other text is selected. */
-  preview?: { storyId: number; from: number; to: number };
+  preview?: { storyId: string; from: number; to: number };
   /** Apply to whole story is running (step by step, so the progress bar can redraw). */
   job?: WholeStoryJob;
   /** Cancel was pressed: the job stops and takes back what it wrote at the next step. */
@@ -107,7 +107,7 @@ interface PanelState {
 
 interface Watch {
   story: Any;
-  storyId: number;
+  storyId: string;
   timer?: ReturnType<typeof setTimeout>;
   /** Story length and paragraph count after Flatter last wrote it (or after an undo). */
   length: number;
@@ -117,6 +117,8 @@ interface Watch {
   max?: number;
   /** Last change seen; undefined when there is nothing to re-set. */
   changedAt?: number;
+  /** The cursor's paragraph (start and text) at the last poll: a letter typed over a selected one keeps the length. */
+  sample?: { start: number; text: string };
   lastActivity: number;
   benchOpen: boolean;
   /** The last re-sets, for the dev test. */
@@ -167,7 +169,7 @@ function settingsFromUI(): ApplySettings {
     showBands: checked('showBands'),
     style: state.style,
     // Laufweite in precise mode (ADR-013): every line end is pulled onto its edge, within ±max.
-    ...(tracking ? { tracking: { enabled: true, mode: 'precise' as const, max: num('trackMax'), glyphScaleMax: num('glyphMax') }, wordSpaceShare: num('wordMax') / 100 } : {}),
+    ...(tracking ? { tracking: { enabled: true, mode: 'precise' as const, max: num('trackMax'), glyphScaleMax: num('glyphMax') }, wordSpaceShare: (num('wordMax') - 100) / 100, wordSpaceMinShare: (100 - num('wordMin')) / 100 } : {}),
     lineRules: { repeatedStarts: checked('ruleRepeat'), dashStarts: checked('ruleDash') },
   };
 }
@@ -202,7 +204,10 @@ function settingsToUI(s: ApplySettings): void {
   state.style = s.style ?? 'aesthetic';
   $('tracking').checked = !!s.tracking?.enabled;
   if (s.tracking?.max !== undefined) $('trackMax').value = s.tracking.max;
-  if (s.wordSpaceShare !== undefined) $('wordMax').value = Math.round(s.wordSpaceShare * 100);
+  // As in InDesign's Justification settings: minimum and maximum word spacing in percent (2026-12-03). Presets saved
+  // before have one share for both directions.
+  if (s.wordSpaceShare !== undefined) $('wordMax').value = Math.round(100 + s.wordSpaceShare * 100);
+  if (s.wordSpaceShare !== undefined || s.wordSpaceMinShare !== undefined) $('wordMin').value = Math.round(100 - (s.wordSpaceMinShare ?? s.wordSpaceShare ?? 0.25) * 100);
   $('glyphMax').value = s.tracking?.glyphScaleMax ?? 0;
   $('ruleRepeat').checked = s.lineRules?.repeatedStarts ?? true;
   $('ruleDash').checked = s.lineRules?.dashStarts ?? true;
@@ -235,7 +240,7 @@ function selectedParagraphs(story: Any): { from: number; to: number } | undefine
     const sel = app.selection;
     const first = Array.isArray(sel) ? sel[0] : sel?.[0];
     if (!first || first.constructorName === 'InsertionPoint' || first.constructorName === 'TextFrame') return undefined;
-    if (!first.parentStory || first.parentStory.id !== story.id) return undefined;
+    if (!first.parentStory || storyKey(first.parentStory) !== storyKey(story)) return undefined;
     const n = Number(first.characters?.length ?? 0);
     if (!n) return undefined;
     const a = Number(first.characters.item(0).index);
@@ -264,7 +269,7 @@ function selectionScope(story: Any): { from: number; to: number } {
   try {
     const sel = app.selection;
     const first = Array.isArray(sel) ? sel[0] : sel?.[0];
-    if (first?.parentStory?.id === story.id) {
+    if (first?.parentStory && storyKey(first.parentStory) === storyKey(story)) {
       if (first.constructorName === 'InsertionPoint') at = Number(first.index);
       else if (first.constructorName === 'TextFrame' && Number(first.characters.length)) at = Number(first.characters.item(0).index);
     }
@@ -291,14 +296,21 @@ function workingScope(story: Any): { from: number; to: number } {
   const selected = selectedParagraphs(story);
   if (selected) return selected;
   const p = state.preview;
-  return p && p.storyId === story.id ? { from: p.from, to: p.to } : selectionScope(story);
+  return p && p.storyId === storyKey(story) ? { from: p.from, to: p.to } : selectionScope(story);
 }
 
 /** The story to work on: the selection's, or the live session's when nothing is selected. */
 function workingStory(): Any | undefined {
   const story = targetStory();
   if (story) return story;
-  return state.live?.story?.isValid ? state.live.story : undefined;
+  // Only in the document in front: sliders must not write into one the designer cannot see (audit 2026-12-03).
+  const live = state.live?.story;
+  if (!live?.isValid) return undefined;
+  try {
+    return Number(live.parent.id) === Number(app.activeDocument?.id) ? live : undefined;
+  } catch {
+    return undefined;
+  }
 }
 const scopeText = (scope: { from: number; to: number }) => (scope.from === scope.to ? `¶ ${scope.from + 1}` : `¶ ${scope.from + 1}–${scope.to + 1}`);
 
@@ -314,7 +326,8 @@ function updateUnfreezeButton(story: Any | undefined): void {
  * tracking back. The rag is not set live again: Preview, then Apply to whole story (ADR-036).
  */
 function unfreeze(): void {
-  const story = targetStory();
+  // Like Remove: the story worked on, also with nothing selected (Escape after a Preview).
+  const story = workingStory();
   if (!story || state.busy || !isFrozen(story)) return;
   try {
     stopWatching();
@@ -564,7 +577,7 @@ function renderResult(r: ApplyResult, ms?: number, act = true): void {
   $('report').innerHTML = parts.join('');
   // Redrawn for the Notes toggle: only the report, no re-measure and no alarm again.
   if (!act) return;
-  const storyId = state.live?.story.id as number | undefined;
+  const storyId = state.live ? storyKey(state.live.story) : undefined;
   if (steeringFailed(r) && storyId !== undefined && state.recovery?.storyId !== storyId) {
     // Lines that do not match their measurements look exactly like this, and Recompute cured every case so far
     // (2026-10-27): measure again once, automatically, before raising the alarm.
@@ -828,6 +841,7 @@ function apply(action = 'Preview', fresh = false): void {
     return;
   }
   if (state.busy) return;
+  flushTyping();
   // A drag of the previous session must not run on the new one.
   stopLive();
   state.busy = true;
@@ -844,17 +858,18 @@ function apply(action = 'Preview', fresh = false): void {
       state.lastAction = action;
       state.live = live;
       state.lines = report.lines;
-      state.storyId = story.id;
+      state.storyId = storyKey(story);
       state.scope = scopeKey(scope);
-      state.preview = { storyId: story.id, ...scope };
+      state.preview = { storyId: storyKey(story), ...scope };
       render(report.result, report.ms);
       updateUnfreezeButton(story);
       showTarget(story);
       watchStory(story);
     } catch (e) {
       state.live = undefined;
-      state.failed = { storyId: story.id };
-      if (!state.watch) keepBench(undefined);
+      state.failed = { storyId: storyKey(story) };
+      // The bench stays for the story still watched, in its own document (keepBench closes another document's).
+      keepBench(state.watch ? state.watch.story.parent : undefined);
       fail(e);
     } finally {
       idle();
@@ -953,6 +968,7 @@ function applyWhole(): void {
     return;
   }
   if (state.busy) return;
+  flushTyping();
   stopLive();
   state.busy = true;
   state.cancelWhole = false;
@@ -995,7 +1011,7 @@ function applyWhole(): void {
         const r = job.result!;
         storeRate(tracking, (Date.now() - t0) / Math.max(1, chars));
         forgetSession();
-        state.storyId = story.id;
+        state.storyId = storyKey(story);
         finish();
         const missed = r.missed ? ` ${r.missed} ${r.missed === 1 ? 'line' : 'lines'} did not fit and broke early.` : '';
         setStatus(`Whole story set and frozen in ${((Date.now() - t0) / 1000).toFixed(1)} s`, r.missed ? 'bad' : 'ok', `${r.paragraphs} paragraphs, ${r.lines} lines.${missed} Cmd+Z or Unfreeze to change it.`, `${r.breaks} fixed line breaks, ${r.hyphens} with a hyphen.`);
@@ -1068,11 +1084,12 @@ function tick(): void {
     state.pending = true;
     return;
   }
+  flushTyping();
   // After a failed Preview, sliders do not retry (each retry would freeze InDesign again).
-  if (state.failed && state.failed.storyId === story.id) return;
+  if (state.failed && state.failed.storyId === storyKey(story)) return;
   try {
-    if (!state.live || state.storyId !== story.id || !state.live.story.isValid || state.scope !== scopeKey(workingScope(story))) {
-      apply(state.live && state.storyId === story.id ? 'slider on another selection' : 'slider on a new story');
+    if (!state.live || state.storyId !== storyKey(story) || !state.live.story.isValid || state.scope !== scopeKey(workingScope(story))) {
+      apply(state.live && state.storyId === storyKey(story) ? 'slider on another selection' : 'slider on a new story');
       return;
     }
     if (previewIsStale(state.live)) {
@@ -1104,7 +1121,7 @@ function tick(): void {
 function sessionFailed(story: Any, e: unknown): void {
   stopLive();
   state.live = undefined;
-  state.failed = { storyId: Number(story?.id) };
+  state.failed = { storyId: story ? storyKey(story) : '' };
   fail(e);
 }
 
@@ -1123,17 +1140,25 @@ function storyStart(story: Any): string {
 
 /** The story line: its first words and the paragraphs Preview works on; the estimate under the buttons. */
 function showTarget(story: Any): void {
-  if (state.emStory !== story.id) {
-    state.emStory = story.id;
+  if (state.emStory !== storyKey(story)) {
+    state.emStory = storyKey(story);
     state.em = readEm(story);
     syncLabels();
   }
   const words = storyStart(story);
-  const preview = state.preview?.storyId === story.id ? state.preview : undefined;
+  const preview = state.preview?.storyId === storyKey(story) ? state.preview : undefined;
   const selected = selectedParagraphs(story);
   const scope = selected ? `Selected ${scopeText(selected)}` : preview ? `Preview on ${scopeText(preview)}` : `Preview takes ${scopeText(selectionScope(story))}`;
   $('target').textContent = `${words}… · ${scope}`;
   showEstimate(story);
+}
+
+/**
+ * A story's key: story ids are unique only within one document (a Save As copy or two documents from one template
+ * share them; audit 2026-12-03: a slider moved in document B rewrote document A).
+ */
+function storyKey(story: Any): string {
+  return `${Number(story?.parent?.id)}:${Number(story?.id)}`;
 }
 
 // --- Live typing (ADR-044) ---------------------------------------------------------------------
@@ -1147,7 +1172,9 @@ function cursorIn(story: Any): number | undefined {
   try {
     const sel = app.selection;
     const first = Array.isArray(sel) ? sel[0] : sel?.[0];
-    if (!first || Number(first.parentStory?.id) !== Number(story.id)) return undefined;
+    if (!first || !first.parentStory || storyKey(first.parentStory) !== storyKey(story)) return undefined;
+    // Text only: a selected frame (Escape after typing) has a page-item index, not a story position (audit 2026-12-03).
+    if (first.constructorName === 'TextFrame' || first.parentStory === undefined) return undefined;
     const index = Number(first.index);
     return Number.isFinite(index) ? index : undefined;
   } catch {
@@ -1157,10 +1184,13 @@ function cursorIn(story: Any): number | undefined {
 
 /** Watch a story whose text carries Flatter's line breaks; anything else stops watching. */
 function watchStory(story: Any | undefined): void {
-  if (story && state.watch?.storyId === Number(story.id)) {
+  if (story && state.watch?.storyId === storyKey(story)) {
     resetBaseline(state.watch);
     return;
   }
+  // Typing still waiting for its pause is re-set before the watch moves on (audit 2026-12-03: a click into another
+  // frame within the pause left the edited paragraph with its old breaks).
+  flushTyping();
   // The bench stays for a story of the same document (keepBench closes it for another document).
   stopWatching(true);
   try {
@@ -1170,7 +1200,7 @@ function watchStory(story: Any | undefined): void {
       return;
     }
     keepBench(story.parent);
-    state.watch = { story, storyId: Number(story.id), length: 0, paragraphs: 0, lastActivity: Date.now(), benchOpen: true, log: [] };
+    state.watch = { story, storyId: storyKey(story), length: 0, paragraphs: 0, lastActivity: Date.now(), benchOpen: true, log: [] };
     resetBaseline(state.watch);
     state.watch.timer = setTimeout(pollTyping, WATCH_MS);
   } catch {
@@ -1191,6 +1221,31 @@ function resetBaseline(w: Watch): void {
   w.length = Number(w.story.length);
   w.paragraphs = Number(w.story.paragraphs.length);
   w.min = w.max = w.changedAt = undefined;
+  w.sample = cursorParagraph(w.story);
+  // Flatter just wrote with a bench that it kept open: the idle close counts from now (audit 2026-12-03).
+  w.benchOpen = true;
+  w.lastActivity = Date.now();
+}
+
+/** The paragraph the cursor is in, when it is a plain cursor in this story. */
+function cursorParagraph(story: Any): { start: number; text: string } | undefined {
+  if (devStory?.isValid) return undefined;
+  try {
+    const sel = app.selection;
+    const first = Array.isArray(sel) ? sel[0] : sel?.[0];
+    if (!first || first.constructorName !== 'InsertionPoint' || storyKey(first.parentStory) !== storyKey(story)) return undefined;
+    const para = first.paragraphs.item(0);
+    return { start: Number(para.index), text: String(para.contents) };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Typing still waiting for its pause is re-set now, before anything forgets it. */
+function flushTyping(): void {
+  const w = state.watch;
+  if (!w || w.changedAt === undefined || state.busy || state.job) return;
+  resetTyped(w, false);
 }
 
 function pollTyping(): void {
@@ -1202,7 +1257,11 @@ function pollTyping(): void {
   try {
     if (!w.story.isValid) return stopWatching();
     const length = Number(w.story.length);
-    if (length !== w.length) {
+    // A letter typed over a selected letter keeps the length: the cursor's paragraph text tells (audit 2026-12-03).
+    const sample = cursorParagraph(w.story);
+    const retyped = length === w.length && !!sample && !!w.sample && sample.start === w.sample.start && sample.text !== w.sample.text;
+    w.sample = sample;
+    if (length !== w.length || retyped) {
       w.length = length;
       w.lastActivity = now;
       // Cmd+Z or Redo brought back text Flatter had already set: nothing to do (typing empties the redo list).
@@ -1235,7 +1294,7 @@ function pollTyping(): void {
 }
 
 /** The pause after typing: re-set the edited paragraphs, then later ones whose lines InDesign broke on its own. */
-function resetTyped(w: Watch): void {
+function resetTyped(w: Watch, settle = true): void {
   const story = w.story;
   const t0 = Date.now();
   state.busy = true;
@@ -1246,7 +1305,10 @@ function resetTyped(w: Watch): void {
     const added = starts.length - w.paragraphs;
     const length = Number(story.length);
     const at = (i: number | undefined) => (i === undefined ? undefined : paragraphAt(starts, Math.max(0, Math.min(length, i))));
-    const marks = [at(w.min), at(w.max), at(cursor)].filter((p): p is number => p !== undefined);
+    // Where the text changed; the cursor only when no change was located (it may have moved on since: Escape, a click
+    // into a far paragraph, Cmd+Down would otherwise re-set everything in between).
+    const edits = [at(w.min), at(w.max)].filter((p): p is number => p !== undefined);
+    const marks = edits.length ? edits : [at(cursor)].filter((p): p is number => p !== undefined);
     if (!marks.length) return;
     // A Return splits a paragraph: the one before the cursor's is edited too.
     const from = Math.max(0, Math.min(...marks) - Math.max(0, added));
@@ -1269,7 +1331,9 @@ function resetTyped(w: Watch): void {
     } catch {
       /* the story is gone */
     }
-    idle();
+    // Called on the way into another action (flushTyping): that action carries on, no catch-up of the selection.
+    if (settle) idle();
+    else state.busy = false;
   }
 }
 
@@ -1292,12 +1356,12 @@ function onSelectionChanged(): void {
   showTarget(story);
   showLanguage(story);
   updateUnfreezeButton(story);
-  if (state.watch?.storyId !== Number(story.id)) watchStory(story);
-  if (state.storyId !== story.id) {
+  if (state.watch?.storyId !== storyKey(story)) watchStory(story);
+  if (state.storyId !== storyKey(story)) {
     state.live = undefined;
     state.failed = undefined;
     state.preview = undefined;
-    state.storyId = story.id;
+    state.storyId = storyKey(story);
     const stored = storedSettings(story);
     if (stored && isFrozen(story)) {
       settingsToUI(stored);
@@ -1337,7 +1401,7 @@ function listenForSelection(): void {
 }
 
 function init(): void {
-  for (const id of ['zone', 'band', 'maxHyph', 'senseBal', 'trackMax', 'wordMax', 'glyphMax']) {
+  for (const id of ['zone', 'band', 'maxHyph', 'senseBal', 'trackMax', 'wordMin', 'wordMax', 'glyphMax']) {
     $(id).addEventListener('input', onInput);
     $(id).addEventListener('change', onInput);
   }

@@ -55,6 +55,13 @@ export interface Weights {
   edge: number;
   /** Precise mode: cost of tracking, per (tracking / max)²: prefer the least tracking that hits the edge. */
   trackingPrecise: number;
+  /**
+   * Precise mode: cost of a line's word spaces differing from their natural width, per (difference / 10 %)² (2026-12-03):
+   * of two ways to land the edges, the one with spaces nearer 100 % wins.
+   */
+  spacing: number;
+  /** Precise mode: cost of neighbouring lines' word spaces differing, per (difference / 10 %)²: even texture. */
+  spacingJump: number;
   /** Functional style: neighbouring lines closer than the band, per ((band − difference) / band)². */
   flutter: number;
   /** Functional style: three lines in a row getting longer or shorter (a staircase). */
@@ -89,6 +96,11 @@ export interface TrackingRules {
    * wider or narrower (ADR-015). 0 = word spaces stay as set.
    */
   wordSpaceMax: number;
+  /**
+   * Precise mode: largest tracking taken off the word spaces inside a line, in 1/1000 em per space (2026-12-03: like
+   * InDesign's minimum word spacing, apart from the maximum). Defaults to wordSpaceMax.
+   */
+  wordSpaceMin: number;
   /**
    * Glyph scaling (2026-12-02): the largest horizontal scale change of one line, in percent, narrower or wider.
    * Used only for the part of a line's miss that letter and word-space tracking cannot close. 0 = off.
@@ -210,6 +222,10 @@ export interface ResolvedParams {
   tracking: TrackingRules;
 }
 
+/** Spacing evenness weights (2026-12-03, tuned on the spacing bench; see ADR-045). */
+const SPACING_WEIGHT = 10;
+const SPACING_JUMP_WEIGHT = 8;
+
 const LANGUAGE_WEIGHTS: Record<Language, Weights> = {
   de: {
     centring: 1,
@@ -233,6 +249,8 @@ const LANGUAGE_WEIGHTS: Record<Language, Weights> = {
     staircase: 60,
     pauseless: 3,
     trackingPrecise: 20,
+    spacing: SPACING_WEIGHT,
+    spacingJump: SPACING_JUMP_WEIGHT,
   },
   // English hyphenates less (Hochuli, plan §2A.5).
   en: {
@@ -257,6 +275,8 @@ const LANGUAGE_WEIGHTS: Record<Language, Weights> = {
     staircase: 60,
     pauseless: 3,
     trackingPrecise: 20,
+    spacing: SPACING_WEIGHT,
+    spacingJump: SPACING_JUMP_WEIGHT,
   },
 };
 
@@ -332,12 +352,15 @@ export function resolveParams(settings: FlatterSettings, items: readonly Item[] 
     emSize: settings.tracking?.emSize ?? 0,
     safety: settings.tracking?.safety ?? 0.1 * (settings.tracking?.emSize ?? 0),
     wordSpaceMax: settings.tracking?.wordSpaceMax ?? 0,
+    wordSpaceMin: settings.tracking?.wordSpaceMin ?? settings.tracking?.wordSpaceMax ?? 0,
     glyphScaleMax: settings.tracking?.glyphScaleMax ?? 0,
-    ...(settings.tracking?.ligatureBreak !== undefined ? { ligatureBreak: settings.tracking.ligatureBreak } : {}),
+    // A negative or NaN limit would let narrowing break ligatures apart: ignored (InDesign never does that, ADR-042).
+    ...(settings.tracking?.ligatureBreak !== undefined && settings.tracking.ligatureBreak >= 0 ? { ligatureBreak: settings.tracking.ligatureBreak } : {}),
   };
   const lineRules: LineRules = { ...DEFAULT_LINE_RULES, ...settings.lineRules };
   if (tracking.enabled && !(tracking.emSize > 0)) throw new RangeError('tracking.emSize (the font size in points) is required when tracking is enabled');
   if (!(tracking.wordSpaceMax >= 0)) throw new RangeError(`tracking.wordSpaceMax must be zero or more, got ${tracking.wordSpaceMax}`);
+  if (!(tracking.wordSpaceMin >= 0)) throw new RangeError(`tracking.wordSpaceMin must be zero or more, got ${tracking.wordSpaceMin}`);
   if (!(tracking.max >= 0)) throw new RangeError(`tracking.max must be zero or more, got ${tracking.max}`);
   if (!(tracking.glyphScaleMax >= 0 && tracking.glyphScaleMax < 50)) throw new RangeError(`tracking.glyphScaleMax must be within 0…50, got ${tracking.glyphScaleMax}`);
   return {
@@ -375,7 +398,7 @@ export function resolveParams(settings: FlatterSettings, items: readonly Item[] 
       dashStart: lineRules.dashStarts ? DASH_START_COST : 0,
       ...settings.weights,
     },
-    softBeam: settings.softBeam ?? 48,
+    softBeam: Math.max(1, Math.round(settings.softBeam ?? 48) || 48),
     tracking,
   };
 }

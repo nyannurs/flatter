@@ -157,13 +157,13 @@ export function checkPlan(lines: readonly PlannedLine[], items: readonly Item[],
     }
 
     if (line.wordSpace !== 0) {
-      const ok = P.tracking.enabled && (P.tracking.mode === 'precise' || P.style === 'functional') && Math.abs(line.wordSpace) <= P.tracking.wordSpaceMax + 1e-9;
+      const ok = P.tracking.enabled && (P.tracking.mode === 'precise' || P.style === 'functional') && (line.wordSpace < 0 ? -line.wordSpace <= P.tracking.wordSpaceMin + 1e-9 : line.wordSpace <= P.tracking.wordSpaceMax + 1e-9);
       if (!ok) {
         out.push({
           kind: 'tracking-limit',
           severity: 'error',
           line: i,
-          message: `Word spaces tracked ${line.wordSpace}/1000 em, outside the allowed ±${P.tracking.mode === 'precise' ? P.tracking.wordSpaceMax : 0}.`,
+          message: `Word spaces tracked ${line.wordSpace}/1000 em, outside the allowed −${P.tracking.mode === 'precise' ? P.tracking.wordSpaceMin : 0}…+${P.tracking.mode === 'precise' ? P.tracking.wordSpaceMax : 0}.`,
         });
       }
     }

@@ -31,6 +31,8 @@ export class ParagraphMetrics {
   private readonly letterPrefix: Int32Array;
   /** Glue items in items[0..k). */
   private readonly gluePrefix: Int32Array;
+  /** Prefix sums of glue widths. */
+  private readonly glueWidthPrefix: Float64Array;
   /** Characters in items[0..k): box text plus one per space. Tracking applies to each. */
   private readonly charPrefix: Int32Array;
   /** Prefix sums of Box.trackedExtra. */
@@ -57,6 +59,7 @@ export class ParagraphMetrics {
     this.prefix = new Float64Array(this.n + 1);
     this.letterPrefix = new Int32Array(this.n + 1);
     this.gluePrefix = new Int32Array(this.n + 1);
+    this.glueWidthPrefix = new Float64Array(this.n + 1);
     this.charPrefix = new Int32Array(this.n + 1);
     this.extraPrefix = new Float64Array(this.n + 1);
     this.candidates = [];
@@ -85,6 +88,7 @@ export class ParagraphMetrics {
       this.letterPrefix[k + 1] =
         this.letterPrefix[k]! + (it.type === 'box' && it.text ? (it.text.match(LETTER)?.length ?? 0) : 0);
       this.gluePrefix[k + 1] = this.gluePrefix[k]! + (it.type === 'glue' ? 1 : 0);
+      this.glueWidthPrefix[k + 1] = this.glueWidthPrefix[k]! + (it.type === 'glue' ? it.width : 0);
       this.charPrefix[k + 1] =
         this.charPrefix[k]! + (it.type === 'glue' ? 1 : it.type === 'box' && it.text ? [...it.text].length : 0);
       if (this.isPotentialBreak(k)) this.potential.push(k);
@@ -115,11 +119,11 @@ export class ParagraphMetrics {
     return true;
   }
 
-  /** The items after the space at k, past any further spaces, reach a forced break. */
+  /** The items after the space at k, past any further spaces, reach a forced break or the paragraph's end. */
   private forcedAfterSpaces(k: number): boolean {
     let j = k + 1;
     while (j < this.n && this.items[j]!.type === 'glue') j++;
-    return this.isForced(j);
+    return j >= this.n || this.isForced(j);
   }
 
   isForced(b: number): boolean {
@@ -192,6 +196,11 @@ export class ParagraphMetrics {
 
   glueCount(start: number, end: number): number {
     return end > start ? this.gluePrefix[end]! - this.gluePrefix[start]! : 0;
+  }
+
+  /** Total width of the glue items in [start, end). */
+  glueWidth(start: number, end: number): number {
+    return end > start ? this.glueWidthPrefix[end]! - this.glueWidthPrefix[start]! : 0;
   }
 
   /**

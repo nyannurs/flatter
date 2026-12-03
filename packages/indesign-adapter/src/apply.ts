@@ -31,6 +31,11 @@ export interface ApplySettings extends Omit<FlatterSettings, 'measure' | 'langua
    * (panel slider, e.g. 0.3 = ±30 %). Converted per paragraph into tracking.wordSpaceMax (ADR-015).
    */
   wordSpaceShare?: number;
+  /**
+   * Precise tracking: largest narrowing of a word space, as a share of its width (2026-12-03: minimum word spacing,
+   * e.g. 0.15 = down to 85 %). Undefined: the same as wordSpaceShare. Converted into tracking.wordSpaceMin.
+   */
+  wordSpaceMinShare?: number;
   /** Show the Flatterzone and band behind the text (panel switch). */
   showBands?: boolean;
   /**
@@ -235,9 +240,12 @@ export class FlatterSession {
         if (language === MIXED_LANGUAGES || isNoLanguage(language)) return [];
         // Languages our rules do not cover: InDesign's points only, as class C (Normal mode).
         const known = knownHyphenLanguage(language);
-        const ours = known ? this.hyphenator(known).points(w) : [];
         const theirs = probedIn.get(language);
-        return mergePoints(ours, theirs ? (theirs.get(w) ?? []) : undefined);
+        const offered = theirs ? (theirs.get(w) ?? []) : undefined;
+        // InDesign's own points go through our exception lists and hard rules too (a point only InDesign offers is C at
+        // best, X when a rule forbids it).
+        const ours = known ? this.hyphenator(known).points(w, offered) : [];
+        return mergePoints(ours, offered);
       };
       const sense = settings.sense ?? lang.startsWith('de');
       // A drop cap hangs beside the lines: its characters take no room in the first line.
@@ -384,7 +392,12 @@ export class FlatterSession {
       const breaks: { at: number; hyphen: boolean }[] = [];
       for (let i = 0; i + 1 < lines.length; i++) {
         const at = w.measured.charRange[lines[i + 1]!.startItem]?.[0];
-        if (at === undefined || at <= 0 || /[\n\u2028\r]/.test(w.data.chars[at - 1] ?? '')) continue;
+        if (at === undefined || at <= 0) continue;
+        // The line already ends at a forced break, also with spaces after it ("selbst.\n Wer": the next line starts
+        // after the spaces; audit 2026-12-03: a second break went in and every later line moved down one).
+        let before = at - 1;
+        while (before > 0 && /[^\S\n\u2028\r]/.test(w.data.chars[before] ?? '')) before--;
+        if (/[\n\u2028\r]/.test(w.data.chars[before] ?? '')) continue;
         const pen = w.items[lines[i]!.breakAt];
         breaks.push({ at, hyphen: !!lines[i]!.endsWithHyphen && pen?.type === 'penalty' && pen.width > 0 });
       }
@@ -608,7 +621,7 @@ function sameWidths(a: readonly number[] | undefined, b: readonly number[] | und
 
 function solve(items: Item[], data: ParagraphData, settings: ApplySettings, startRole: Role | undefined, widths?: readonly number[]): Plan {
   const lang = hyphenLanguage(data.language);
-  const { continuous: _c, sense: _s, maxRounds: _m, zoneShare, bandShare, wordSpaceShare, showBands: _b, draft, ...rest } = settings;
+  const { continuous: _c, sense: _s, maxRounds: _m, zoneShare, bandShare, wordSpaceShare, wordSpaceMinShare, showBands: _b, draft, ...rest } = settings;
   const flatterzone = zoneShare !== undefined ? zoneShare * data.measure : rest.flatterzone;
   const band = bandShare !== undefined && flatterzone !== undefined ? bandShare * flatterzone : rest.band;
   return solveParagraph(items, {
@@ -626,7 +639,10 @@ function solve(items: Item[], data: ParagraphData, settings: ApplySettings, star
             ...rest.tracking,
             emSize: rest.tracking.emSize ?? data.size,
             ...(wordSpaceShare !== undefined && rest.tracking.mode === 'precise' && !draft
-              ? { wordSpaceMax: (wordSpaceShare * spaceWidthOf(data) * 1000) / data.size }
+              ? {
+                  wordSpaceMax: (wordSpaceShare * spaceWidthOf(data) * 1000) / data.size,
+                  wordSpaceMin: ((wordSpaceMinShare ?? wordSpaceShare) * spaceWidthOf(data) * 1000) / data.size,
+                }
               : {}),
             // Glyph scaling waits while a slider moves, like word spaces; a paragraph whose scale the designer varied
             // on purpose is never scaled (its letters would lose their own scale).
@@ -727,9 +743,10 @@ function itemsFor(w: Working): Item[] {
 function plannedLastVisible(w: Working, line: Plan['lines'][number]): number {
   const range = line.endItem > line.startItem ? w.measured.charRange[line.endItem - 1] : undefined;
   if (range) {
-    // InDesign reports a line's last visible character: a fixed space at the line end does not count.
+    // InDesign reports a line's last visible character: a fixed space at the line end does not count, nor a soft hyphen
+    // the line breaks at (readLines skips it too; audit 2026-12-03: every soft-hyphen break looked refused).
     let k = range[1] - 1;
-    while (k > 0 && /\s/.test(w.data.chars[k] ?? '')) k--;
+    while (k > 0 && /[\s\u00ad]/.test(w.data.chars[k] ?? '')) k--;
     return k;
   }
   // The empty last line after a forced line break at the paragraph end ("…Zufall.\n"): InDesign reports it at the

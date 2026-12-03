@@ -234,3 +234,32 @@ describe('word spaces (ADR-015)', () => {
     }
   });
 });
+
+describe('word spacing: minimum and maximum, evenness (2026-12-03)', () => {
+  it('splits with separate limits for narrowing and widening', () => {
+    // Widening uses the maximum, narrowing the minimum; the minimum caps narrowing and letter tracking takes the rest.
+    expect(splitAdjustment(4, 0.5, 10, 0.05, 100, 20)).toEqual({ t: 4, w: 40 });
+    const narrow = splitAdjustment(-4, 0.5, 10, 0.05, 100, 20);
+    expect(narrow.w).toBeGreaterThanOrEqual(-20);
+    expect(narrow.t * 0.5 + narrow.w * 0.05).toBeLessThanOrEqual(-4 + 1e-9);
+  });
+  it('keeps every planned line within the minimum and maximum, and the checker agrees', () => {
+    const tracking = { enabled: true, mode: 'precise' as const, max: 10, emSize: 10, wordSpaceMax: 60, wordSpaceMin: 10 };
+    const plan = solveParagraph(buildParagraph(GERMAN_SAMPLE, { measure: (t) => mono(t), hyphenate: every3('B') }), { measure: 300, tracking });
+    for (const l of plan.lines) {
+      expect(l.wordSpace).toBeGreaterThanOrEqual(-10 - 1e-9);
+      expect(l.wordSpace).toBeLessThanOrEqual(60 + 1e-9);
+    }
+    expect(plan.violations.filter((v) => /Word spaces tracked/.test(v.message))).toEqual([]);
+  });
+  it('prefers even word spacing between neighbouring lines', () => {
+    const tracking = { enabled: true, mode: 'precise' as const, max: 10, emSize: 10, wordSpaceMax: 120 };
+    const items = buildParagraph(`${GERMAN_SAMPLE} ${GERMAN_SAMPLE}`, { measure: (t) => mono(t), hyphenate: every3('B') });
+    const jumps = (spacingJump: number) => {
+      const plan = solveParagraph(items, { measure: 300, tracking, weights: { spacing: 0, spacingJump } });
+      const sp = plan.lines.filter((l) => l.kind === 'band').map((l) => l.wordSpace + l.tracking);
+      return sp.slice(1).reduce((s, x, k) => s + (x - sp[k]!) ** 2, 0);
+    };
+    expect(jumps(50)).toBeLessThanOrEqual(jumps(0));
+  });
+});

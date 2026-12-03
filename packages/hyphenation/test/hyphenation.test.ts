@@ -141,3 +141,28 @@ describe('never-hyphenate tokens (plan §5.1)', () => {
 function h3(h: typeof de, w: string): number {
   return h.points(w).filter((p) => p.quality === 'A' || p.quality === 'B').length;
 }
+
+describe('audit fixes (2026-12-03)', () => {
+  const q = (h: typeof de, w: string, extra?: number[]) => Object.fromEntries(h.classify(w, extra).map((p) => [p.index, p.quality]));
+  it('puts points only InDesign offers through the exception lists and the hard rules', () => {
+    expect(q(de, 'Urinstinkt', [3, 4])).toMatchObject({ 3: 'X', 4: 'X' }); // exception list: Ur-instinkt
+    expect(q(de, 'Zucker', [3])[3]).toBe('X'); // ck is never divided
+    expect(q(de, 'Abend', [1])[1]).toBe('X'); // single vowel at the start
+    expect(q(us, 'NASA', [2])[2]).toBe('X'); // abbreviations are never hyphenated
+    expect(q(us, 'reappear', [4])[4]).toBe('X'); // misleading division
+    // A point InDesign offers that breaks no rule is C (Normal mode only), never A or B.
+    const word = 'Druckerzeugnisse';
+    const ours = new Set(de.classify(word).map((p) => p.index));
+    const free = [...Array(word.length).keys()].filter((i) => i >= 2 && word.length - i >= 2 && !ours.has(i) && !/ck|ch/i.test(word.slice(i - 1, i + 1)));
+    for (const i of free) expect(['C', 'X']).toContain(q(de, word, [i])[i]);
+    // Without extra points the cached result is unchanged.
+    expect(de.classify(word).map((p) => p.index)).toEqual([...ours].sort((a, b) => a - b));
+  });
+  it('vetoes misleading English divisions in inflected forms', () => {
+    expect(cls(us, 'reinstated', 4)).toBe('X');
+    expect(cls(us, 'legends', 3) ?? 'X').toBe('X');
+  });
+  it('keeps a vetoed point vetoed where a German word splits into parts in more than one way', () => {
+    expect(cls(de, 'Bergerfahrung', 6)).toBe('X');
+  });
+});

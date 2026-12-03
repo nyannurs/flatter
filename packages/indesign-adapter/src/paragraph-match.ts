@@ -126,15 +126,22 @@ export function pairEdited(map: Map<number, number>, edited: { from: number; to:
 }
 
 /**
- * The edited paragraphs Flatter set, as one range (undefined: none). A frozen story is Flatter's throughout. When
- * paragraphs were added (a Return), one without a record next to one with a record was split off it: it is Flatter's
- * too and inherits the neighbour's original settings, so Remove restores it as well.
+ * The edited paragraphs Flatter set, as runs of neighbouring paragraphs (undefined: none). A frozen story is Flatter's
+ * throughout. When paragraphs were added (a Return), a new one (in `matched`'s absence or not in it: found again in
+ * neither the record nor by pairEdited) next to one with a record was split off it: it is Flatter's too and inherits the
+ * neighbour's original settings, so Remove restores it as well. A paragraph that existed before never changes hands
+ * (audit 2026-12-03: a Return after an unset paragraph next to a preview took the unset one over).
  */
-export function ownedScope(state: OwnedRecord, edited: { from: number; to: number; added?: number }, paragraphs: number): { from: number; to: number } | undefined {
+export function ownedScope(
+  state: OwnedRecord,
+  edited: { from: number; to: number; added?: number },
+  paragraphs: number,
+  matched?: ReadonlySet<number>,
+): { from: number; to: number }[] | undefined {
   const from = Math.max(0, edited.from);
   const to = Math.min(paragraphs - 1, edited.to);
   if (to < from) return undefined;
-  if (state.frozen && !state.set) return { from, to };
+  if (state.frozen && !state.set) return [{ from, to }];
   const set = (state.set ??= {});
   const owned: number[] = [];
   for (let p = from; p <= to; p++) {
@@ -142,8 +149,9 @@ export function ownedScope(state: OwnedRecord, edited: { from: number; to: numbe
       owned.push(p);
       continue;
     }
-    // Only when paragraphs were added: typing in an unset paragraph next to a set one leaves it alone.
-    const neighbour = !edited.added ? undefined : set[String(p - 1)] ? p - 1 : set[String(p + 1)] ? p + 1 : undefined;
+    // Only for new paragraphs (a Return): typing or deleting in an unset paragraph next to a set one leaves it alone.
+    const added = (edited.added ?? 0) > 0 && !matched?.has(p);
+    const neighbour = !added ? undefined : set[String(p - 1)] ? p - 1 : set[String(p + 1)] ? p + 1 : undefined;
     if (neighbour === undefined) continue;
     owned.push(p);
     set[String(p)] = 1;
@@ -154,6 +162,12 @@ export function ownedScope(state: OwnedRecord, edited: { from: number; to: numbe
     const v = state.scale?.[String(neighbour)];
     if (v !== undefined && state.scale && state.scale[String(p)] === undefined) state.scale[String(p)] = v;
   }
-  return owned.length ? { from: owned[0]!, to: owned[owned.length - 1]! } : undefined;
+  // Runs of neighbouring owned paragraphs: an unowned one between two owned ones is left alone.
+  const runs: { from: number; to: number }[] = [];
+  for (const p of owned) {
+    const last = runs[runs.length - 1];
+    if (last && last.to === p - 1) last.to = p;
+    else runs.push({ from: p, to: p });
+  }
+  return runs.length ? runs : undefined;
 }
-

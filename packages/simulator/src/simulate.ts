@@ -20,6 +20,8 @@ export interface SimulateOptions extends Omit<StorySettings, 'measure' | 'langua
   sense?: boolean;
   /** Precise tracking: largest word-space change as a share of the space width (ADR-015). */
   wordSpaceShare?: number;
+  /** Largest narrowing of a word space as a share of its width; undefined: the same as wordSpaceShare. */
+  wordSpaceMinShare?: number;
 }
 
 export interface SimParagraph {
@@ -70,11 +72,12 @@ export function simulate(text: string, opts: SimulateOptions): SimResult {
     }),
   );
   const t1 = performance.now();
-  const { font: _f, fontSize: _s, language: _l, measure: _m, chars: _c, noHyphenation: _n, sense: _se, wordSpaceShare, ...settings } = opts;
+  const { font: _f, fontSize: _s, language: _l, measure: _m, chars: _c, noHyphenation: _n, sense: _se, wordSpaceShare, wordSpaceMinShare, ...settings } = opts;
   // Tracking units are 1/1000 em: the em is the font size.
   const wordSpaceMax = wordSpaceShare !== undefined ? (wordSpaceShare * opts.font.measure(' ', size) * 1000) / size : undefined;
+  const wordSpaceMin = wordSpaceShare !== undefined ? ((wordSpaceMinShare ?? wordSpaceShare) * opts.font.measure(' ', size) * 1000) / size : undefined;
   const tracking = settings.tracking?.enabled
-    ? { ...settings.tracking, emSize: settings.tracking.emSize ?? size, ...(wordSpaceMax !== undefined ? { wordSpaceMax } : {}) }
+    ? { ...settings.tracking, emSize: settings.tracking.emSize ?? size, ...(wordSpaceMax !== undefined ? { wordSpaceMax, wordSpaceMin } : {}) }
     : settings.tracking;
   const { continuous: _co, ...solved } = { ...settings, ...(tracking ? { tracking } : {}), measure, language };
   const plans = solveStory(itemsList, { ...solved, continuous: settings.continuous });

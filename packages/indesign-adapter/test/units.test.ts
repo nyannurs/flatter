@@ -273,3 +273,19 @@ describe('mixedValueStarts (glyph scale left alone, 2026-12-02)', () => {
     expect([...mixedValueStarts([0, 10], [100, 95], [0, 10, 20], 30)]).toEqual([]);
   });
 });
+
+describe('itemsFromMeasured with characters outside the Basic Multilingual Plane', () => {
+  it('places hyphenation points by character, not by UTF-16 unit', () => {
+    // An emoji (two UTF-16 units, one InDesign character) before a word: the cut must still fall between "Haus" and "tür".
+    const chars = Array.from('\u{1F600}Haustür');
+    const r = itemsFromMeasured(chars, chars.map(() => 5), { hyphenWidth: 3, points: () => [{ index: 4, quality: 'A' }] });
+    const boxes = r.items.filter((i) => i.type === 'box').map((i) => (i as { text?: string }).text);
+    expect(boxes).toEqual(['\u{1F600}Haus', 'tür']);
+  });
+  it('drops a point that falls inside a character', () => {
+    const chars = Array.from('a\u{1D4B6}bcdef'); // a mathematical letter (one character, two units)
+    const r = itemsFromMeasured(chars, chars.map(() => 5), { hyphenWidth: 3, points: () => [{ index: 2, quality: 'A' }, { index: 4, quality: 'A' }] });
+    const boxes = r.items.filter((i) => i.type === 'box').map((i) => (i as { text?: string }).text);
+    expect(boxes).toEqual(['a\u{1D4B6}b', 'cdef']);
+  });
+});

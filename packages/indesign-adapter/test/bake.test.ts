@@ -35,3 +35,17 @@ describe('Set whole story: the break list', () => {
     });
   }
 });
+
+describe('Set whole story: a forced break followed by a space (audit 2026-12-03)', () => {
+  it('lists no second break after the forced one', () => {
+    const text = 'Ein guter Flattersatz entsteht nicht von selbst.\u2028 Wer Texte linksbündig setzt, überlässt den rechten Rand scheinbar dem Zufall.';
+    const fake = new FakeInDesign([text], { measure: 210, accepts: ourSafe, columnLines: 9 });
+    const session = new FlatterSession(fake);
+    const settings = { zoneShare: 0.2, bandShare: 0.5 };
+    session.prepare(settings);
+    session.plan(settings);
+    const chars = Array.from(text);
+    const forced = chars.indexOf('\u2028');
+    for (const b of session.bakeList()[0]!.breaks) expect(chars.slice(forced + 1, b.at).every((c) => c === ' ') && b.at > forced).toBe(false);
+  });
+});

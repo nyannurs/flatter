@@ -147,6 +147,10 @@ const LINES_SCRIPT = [
   `var job = eval('(' + app.extractLabel('${LINES_LABEL}') + ')');`,
   'var story = app.documents.itemByID(job.doc).stories.itemByID(job.story);',
   'var out = [];',
+  // Points, whatever the document's units (audit 2026-12-03: it relied on the caller's setting reaching this engine).
+  'var unit = app.scriptPreferences.measurementUnit;',
+  'app.scriptPreferences.measurementUnit = MeasurementUnits.POINTS;',
+  'try {',
   'for (var p = job.from; p <= job.to; p++) {',
   '  var para = story.paragraphs.item(p);',
   '  if (!para.isValid) break;',
@@ -157,13 +161,19 @@ const LINES_SCRIPT = [
   '    var c = line.contents;',
   '    var k = c.length - 1;',
   "    while (k > 0 && /[\\s\\u00ad\\u2028]/.test(c.charAt(k))) k--;",
+  // InDesign counts a character outside the Basic Multilingual Plane (an emoji) once, the string twice.
+  '    var kc = k;',
+  '    for (var q = 0; q <= k; q++) { var cc = c.charCodeAt(q); if (cc >= 0xDC00 && cc <= 0xDFFF) kc--; }',
   '    try {',
   '      var ch = line.characters;',
-  "      out.push(p + ',' + i + ',' + ch.item(0).horizontalOffset + ',' + ch.item(k).endHorizontalOffset);",
+  "      out.push(p + ',' + i + ',' + ch.item(0).horizontalOffset + ',' + ch.item(kc).endHorizontalOffset);",
   '    } catch (e) {',
   "      out.push(p + ',' + i + ',,');",
   '    }',
   '  }',
+  '}',
+  '} finally {',
+  '  app.scriptPreferences.measurementUnit = unit;',
   '}',
   "out.join(';');",
 ].join('\n');
@@ -251,6 +261,8 @@ const WIDTH_ATTRIBUTES = [
   'appliedFont', 'fontStyle', 'pointSize', 'tracking', 'kerningMethod', 'horizontalScale', 'capitalization', 'position', 'ligatures',
   'otfContextualAlternate', 'otfDiscretionaryLigature', 'otfFigureStyle', 'otfStylisticSets', 'otfSwash', 'otfOrdinal', 'otfFraction',
   'otfTitling', 'otfSlashedZero', 'otfLocale', 'otfMark', 'characterDirection', 'appliedLanguage',
+  // Justification settings set left-aligned text at their desired values (audit 2026-12-03).
+  'desiredWordSpacing', 'desiredLetterSpacing', 'desiredGlyphScaling',
 ];
 
 const SHARP_S_CAPS = 'ß in All Caps or Small Caps (InDesign reserves more room for it than it draws)';
@@ -925,8 +937,11 @@ export class DomPort implements Port {
       // last glyph, which carry the paragraph's base tracking (no span covers them).
       for (const b of p.breaks) breaks.push([start + b.at, b.hyphen]);
     }
+    // The next bake starts from text whose tracking and scale were reset (unbakeScope): nothing written is known.
+    // (2026-12-03: the scale cache was kept, so a line asking for the same scale as the tick before was not scaled.)
     this.written.clear();
     this.lastSpans.clear();
+    this.lastScale.clear();
     return { tracking, breaks };
   }
 
@@ -1232,11 +1247,17 @@ export class DomPort implements Port {
     const all = asArray(this.story.textStyleRanges.everyItem().tracking).map(Number);
     if (all.every((v) => v === all[0])) return 0;
     const paras = this.story.paragraphs;
+    const n = Number(paras.length);
+    // Only paragraphs Flatter sets now: a preview's, never a centred one (audit 2026-12-03: a Preview on five body
+    // paragraphs flattened the hand-set tracking of a centred heading elsewhere in the story).
+    const lo = this.only ? Math.max(0, this.only.from) : 0;
+    const hi = this.only ? Math.min(n - 1, this.only.to) : n - 1;
     let reset = 0;
-    for (let p = 0; p < paras.length; p++) {
+    for (let p = lo; p <= hi; p++) {
       const key = String(p);
       if (key in this.baseTracking) continue;
       const para = paras.item(p);
+      if (keepsAlignment(String(para.justification))) continue;
       const values = asArray(para.textStyleRanges.everyItem().tracking).map(Number);
       if (values.every((v) => v === values[0])) continue;
       this.baseTracking[key] = baseTrackingOf(para);
@@ -1254,8 +1275,10 @@ export class DomPort implements Port {
   dispose(): void {
     if (this.scratch?.isValid) this.scratch.remove();
     this.scratch = undefined;
-    if (this.bench) benchTrace(keptBench.keep && this.bench?.isValid ? 'dispose-kept' : 'dispose-closed');
-    if (keptBench.keep && this.bench?.isValid) {
+    // Kept only for the document it was built for: another document's (the self-check's) has other text preferences.
+    const keep = keptBench.keep && !!this.bench?.isValid && sameDoc(keptBench.from, this.doc);
+    if (this.bench) benchTrace(keep ? 'dispose-kept' : 'dispose-closed');
+    if (keep) {
       keptBench.doc = this.bench;
       keptBench.text = this.benchText;
     } else if (this.bench?.isValid) this.bench.close(this.id.SaveOptions.NO);

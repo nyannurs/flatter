@@ -107,16 +107,30 @@ describe('live typing (ADR-044)', () => {
     expect(ownedScope(rec, { from: 5, to: 5 }, 10)).toBeUndefined();
     // Typing in paragraph 4, next to a set one, without a Return: left alone.
     expect(ownedScope(rec, { from: 4, to: 4 }, 10)).toBeUndefined();
-    expect(ownedScope(rec, { from: 3, to: 4 }, 10)).toEqual({ from: 3, to: 3 });
+    expect(ownedScope(rec, { from: 3, to: 4 }, 10)).toEqual([{ from: 3, to: 3 }]);
     // A Return split paragraph 2: the new paragraph 3 (old 3 is now 4 and kept its record by fingerprint).
     const split = { set: { 2: 1, 4: 1 } as Record<string, number>, originals: { 2: { hyphenation: true } } as Record<string, Record<string, unknown>>, tracking: { 2: 5 } as Record<string, number> };
-    expect(ownedScope(split, { from: 2, to: 3, added: 1 }, 10)).toEqual({ from: 2, to: 3 });
+    expect(ownedScope(split, { from: 2, to: 3, added: 1 }, 10, new Set([0, 1, 2, 4, 5, 6, 7, 8, 9]))).toEqual([{ from: 2, to: 3 }]);
     expect(split.set['3']).toBe(1);
     expect(split.originals['3']).toEqual({ hyphenation: true });
     expect(split.tracking['3']).toBe(5);
   });
 
+  it('never takes over a paragraph that existed before (audit 2026-12-03)', () => {
+    const fresh = () => ({ set: { 2: 1, 3: 1, 4: 1, 5: 1 } as Record<string, number>, originals: {} as Record<string, Record<string, unknown>> });
+    // Two unset paragraphs joined before a preview (a deletion): nothing changes hands.
+    const joined = fresh();
+    expect(ownedScope(joined, { from: 1, to: 1, added: -1 }, 19)).toBeUndefined();
+    expect(joined.set['1']).toBeUndefined();
+    // A Return at the end of unset paragraph 6 (next to the preview): 6 existed, 7 is new but sits next to 6 only.
+    const after = fresh();
+    expect(ownedScope(after, { from: 6, to: 7, added: 1 }, 20, new Set([0, 1, 2, 3, 4, 5, 6, 8]))).toBeUndefined();
+    expect(Object.keys(after.set)).toEqual(['2', '3', '4', '5']);
+    // Owned paragraphs on both sides of an unset one: two runs, the unset one stays out.
+    expect(ownedScope({ set: { 2: 1, 4: 1 }, originals: {} }, { from: 2, to: 4 }, 10)).toEqual([{ from: 2, to: 2 }, { from: 4, to: 4 }]);
+  });
+
   it('treats every paragraph of a story frozen whole as Flatter\'s', () => {
-    expect(ownedScope({ frozen: { at: '' }, originals: {} }, { from: 7, to: 8 }, 8)).toEqual({ from: 7, to: 7 });
+    expect(ownedScope({ frozen: { at: '' }, originals: {} }, { from: 7, to: 8 }, 8)).toEqual([{ from: 7, to: 7 }]);
   });
 });

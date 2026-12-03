@@ -47,6 +47,8 @@ interface Node {
   wordSpace: number;
   /** Horizontal glyph scale change in percent (0 = none). */
   glyph: number;
+  /** Change of this line's word spaces from their natural width, as a fraction (0.1 = 110 %; NaN: no spaces or exempt). */
+  spacing: number;
   /** Index of this line in the paragraph (−1 for the virtual start). Part of the state when widths vary. */
   line: number;
 }
@@ -64,8 +66,11 @@ export function splitAdjustment(
   trackUnit: number,
   trackMax: number,
   spaceUnit: number,
-  spaceMax: number,
+  spaceMaxWider: number,
+  spaceMaxNarrower = spaceMaxWider,
 ): { t: number; w: number } {
+  // Word spaces may widen and narrow by different amounts (minimum and maximum word spacing, 2026-12-03).
+  const spaceMax = need < 0 ? spaceMaxNarrower : spaceMaxWider;
   const A = (trackUnit * trackMax) ** 2;
   const B = (spaceUnit * spaceMax) ** 2;
   if (A + B === 0 || need === 0) return { t: 0, w: 0 };
@@ -77,8 +82,11 @@ export function splitAdjustment(
     if (A > 0 && Math.abs(t) < trackMax) t = clamp(t + rest / trackUnit, trackMax);
     else if (B > 0 && Math.abs(w) < spaceMax) w = clamp(w + rest / spaceUnit, spaceMax);
   }
-  const cut = (x: number) => Math.trunc(x * 100 + (x > 0 ? 1e-9 : -1e-9)) / 100 || 0; // no -0
-  return { t: cut(t), w: cut(w) };
+  // Round down in both directions (as glyphFit does): widening a little less, narrowing a little more, so a line never
+  // ends up wider than its target. Rounding toward zero left narrowed short lines 0.01 unit past their band edge, and
+  // strict mode rejected them (audit 2026-12-03).
+  const cut = (x: number, m: number) => Math.max(-m, Math.floor(x * 100 + 1e-9) / 100) || 0; // no -0
+  return { t: cut(t, trackMax), w: cut(w, spaceMax) };
 }
 
 /**
@@ -128,6 +136,7 @@ interface LineEval {
   tracking: number;
   wordSpace: number;
   glyph: number;
+  spacing: number;
   /** Cost terms added to the state's cost in this order, before the state-dependent rules. */
   pre: number[];
   /** Overfull cost added after the state-dependent band rules (0 = none). */
@@ -249,6 +258,7 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
       tracking: 0,
       wordSpace: 0,
       glyph: 0,
+      spacing: NaN,
       pre: [],
       post: 0,
       singleWord: false,
@@ -260,8 +270,8 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
     // Width one unit of tracking adds to this line (1/1000 em per character).
     const trackUnit = allowTracking && !exempt ? (P.tracking.emSize / 1000) * M.trackedChars(g.start, g.end) : 0;
     // Width one unit of word-space tracking adds (precise mode only: 1/1000 em per space inside the line).
-    const spaceUnit = (precise || zoneTracking) && !exempt && P.tracking.wordSpaceMax > 0 ? (P.tracking.emSize / 1000) * M.glueCount(g.start, g.end) : 0;
-    const shrink = trackUnit * P.tracking.max + spaceUnit * P.tracking.wordSpaceMax;
+    const spaceUnit = (precise || zoneTracking) && !exempt && (P.tracking.wordSpaceMax > 0 || P.tracking.wordSpaceMin > 0) ? (P.tracking.emSize / 1000) * M.glueCount(g.start, g.end) : 0;
+    const shrink = trackUnit * P.tracking.max + spaceUnit * P.tracking.wordSpaceMin;
     // Glyph scaling narrows the tracked line by up to this share (precise and functional Laufweite only).
     const glyphMax = (precise || zoneTracking) && !exempt ? P.tracking.glyphScaleMax : 0;
     const squeeze = glyphMax / 100;
@@ -276,15 +286,16 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
      */
     const fitSplit = (from: number, want: number, T: number): { t: number; w: number } => {
       const Wm = P.tracking.wordSpaceMax;
+      const Wn = P.tracking.wordSpaceMin;
       if (legacyLig) {
-        let { t, w } = splitAdjustment(from - ligExtra - want, trackUnit, T, spaceUnit, Wm);
-        if (t === 0) w = splitAdjustment(from - want, 0, 0, spaceUnit, Wm).w;
+        let { t, w } = splitAdjustment(from - ligExtra - want, trackUnit, T, spaceUnit, Wm, Wn);
+        if (t === 0) w = splitAdjustment(from - want, 0, 0, spaceUnit, Wm, Wn).w;
         return { t, w };
       }
-      let r = splitAdjustment(from - want, trackUnit, T, spaceUnit, Wm);
+      let r = splitAdjustment(from - want, trackUnit, T, spaceUnit, Wm, Wn);
       if (ligExtra > 0 && ligaturesBreak(P, r.t)) {
-        const broken = splitAdjustment(from - ligExtra - want, trackUnit, T, spaceUnit, Wm);
-        r = ligaturesBreak(P, broken.t) ? broken : splitAdjustment(from - want, trackUnit, Math.max(0, Math.min(T, P.tracking.ligatureBreak! - 0.01)), spaceUnit, Wm);
+        const broken = splitAdjustment(from - ligExtra - want, trackUnit, T, spaceUnit, Wm, Wn);
+        r = ligaturesBreak(P, broken.t) ? broken : splitAdjustment(from - want, trackUnit, Math.max(0, Math.min(T, P.tracking.ligatureBreak! - 0.01)), spaceUnit, Wm, Wn);
       }
       return r;
     };
@@ -330,7 +341,7 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
           if (overfull > 0 && gap >= -TOL) overfull = 0;
           pre = [
             W.trackingBase / 4,
-            W.trackingPrecise * ((t / Math.max(1, P.tracking.max)) ** 2 + (w / Math.max(1, P.tracking.wordSpaceMax)) ** 2),
+            W.trackingPrecise * ((t / Math.max(1, P.tracking.max)) ** 2 + (w / Math.max(1, w < 0 ? P.tracking.wordSpaceMin : P.tracking.wordSpaceMax)) ** 2),
             overfull > 0 ? SOFT_COST.overfull * (1 + overfull) : 0,
           ];
         }
@@ -390,7 +401,7 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
         dist = gap < lo ? lo - gap : gap > hi ? gap - hi : 0;
         if (overfull > 0 && gap >= -TOL) overfull = 0;
         pre = [
-          W.trackingPrecise * ((t / Math.max(1, P.tracking.max)) ** 2 + (w / Math.max(1, P.tracking.wordSpaceMax)) ** 2),
+          W.trackingPrecise * ((t / Math.max(1, P.tracking.max)) ** 2 + (w / Math.max(1, w < 0 ? P.tracking.wordSpaceMin : P.tracking.wordSpaceMax)) ** 2),
           glyph !== 0 ? W.glyphScale * (glyph / glyphMax) ** 2 : 0,
           overfull > 0 ? SOFT_COST.overfull * (1 + overfull) : 0,
         ];
@@ -444,7 +455,7 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
         pre.push(SOFT_COST.band + SOFT_COST.bandSlope * (dist / band) ** 2);
       }
       const target = targetGap(P, role, g.start, scale);
-      // Precise: a line that cannot reach its edge costs by how far it stays off, in tenths of an em (1 pt at 11 pt
+      // Precise: a line that cannot reach its edge costs by how far it stays off, per 0.4 em (ADR-043; 1 pt at 11 pt
       // costs about a B hyphen in German), so the search prefers breaks whose lines all land (2026-12-02: relative to
       // the band, a 12 pt miss in a 19 pt band cost less than one hyphen).
       pre.push(precise ? W.edge * (Math.max(0, Math.abs(gap - target) - EDGE_TOL) / (0.4 * P.tracking.emSize)) : W.centring * ((gap - target) / band) ** 2);
@@ -465,6 +476,16 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
     e.tracking = tracking;
     e.wordSpace = wordSpace;
     e.glyph = glyph;
+    if (!exempt && (precise || zoneTracking)) {
+      // Word spaces against their natural width: letter and word-space tracking both widen a space, glyph scaling
+      // scales it (2026-12-03, spacing evenness).
+      const spaces = M.glueCount(g.start, g.end);
+      const natural = spaces > 0 ? M.glueWidth(g.start, g.end) / spaces : 0;
+      if (natural > 0) {
+        e.spacing = (1 + ((tracking + wordSpace) * P.tracking.emSize) / 1000 / natural) * (1 + glyph / 100) - 1;
+        if (W.spacing > 0) pre.push(W.spacing * (e.spacing / 0.1) ** 2);
+      }
+    }
     e.pre = pre;
     if (final && !first) {
       e.singleWord = M.glueCount(g.start, g.end) === 0;
@@ -511,6 +532,8 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
       let cost = node.cost;
       const pre = e.pre;
       for (let k = 0; k < pre.length; k++) cost += pre[k]!;
+      // Neighbouring lines with word spaces of different width make an uneven texture (2026-12-03).
+      if (W.spacingJump > 0 && !exempt && !node.exempt && e.spacing === e.spacing && node.spacing === node.spacing) cost += W.spacingJump * ((e.spacing - node.spacing) / 0.1) ** 2;
 
       if (!exempt && functional) {
         if (!node.exempt) {
@@ -614,6 +637,7 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
           tracking: e.tracking,
           wordSpace: e.wordSpace,
           glyph: e.glyph,
+          spacing: e.spacing,
           line: lineNo,
         },
         i,
@@ -628,7 +652,8 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
       if (exact) break;
       const forcedHere = M.isForced(candidates[i]!);
       if (r === 'short') pendingShort = i;
-      else if (r === 'added' || forcedHere) pendingShort = -1;
+      // A forced line that fails (too wide) keeps the pending short line: it may be the only way on (audit 2026-12-03).
+      else if (r === 'added') pendingShort = -1;
       // Never run past a forced break: the line must end there.
       if (r === 'stop' || forcedHere) break;
     }
@@ -654,6 +679,7 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
     tracking: 0,
     wordSpace: 0,
     glyph: 0,
+    spacing: NaN,
     line: -1,
   };
   extend(start, 0);

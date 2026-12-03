@@ -3,6 +3,7 @@
  * amendments in docs/spike-results.md). Pure description and comparison;
  * reading and writing them happens in dom.ts.
  */
+import { localeOf } from './languages.ts';
 
 export type SettingValue = string | number | boolean;
 
@@ -19,7 +20,11 @@ export interface RequiredSetting {
   required: boolean;
 }
 
-const isGerman = (lang: string) => /German|Deutsch/i.test(lang);
+/** German by locale code where the DOM layer recorded one (ADR-039: names follow InDesign's own language). */
+const isGerman = (lang: string) => {
+  const locale = localeOf(lang);
+  return locale ? /^de/i.test(locale) : /German|Deutsch/i.test(lang);
+};
 
 /**
  * InDesign names that depend on InDesign's own language (ADR-039): a German InDesign calls the composer

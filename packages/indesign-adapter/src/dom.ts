@@ -181,12 +181,12 @@ function paragraphPrints(story: Any): string[] {
  * found again (deleted, or their start rewritten); their originals are dropped. Records saved before fingerprints
  * existed are used as they are.
  */
-function readCurrentState(story: Any, edited?: { from: number; to: number }): { state: StoryState; lost: number } | undefined {
+function readCurrentState(story: Any, edited?: { from: number; to: number }): { state: StoryState; lost: number; matched?: Set<number> } | undefined {
   const state = readState(story);
   if (!state) return undefined;
   if (!state.prints) return { state, lost: 0 };
   const now = paragraphPrints(story);
-  if (now.length === state.prints.length && now.every((p, k) => p === state.prints![k])) return { state, lost: 0 };
+  if (now.length === state.prints.length && now.every((p, k) => p === state.prints![k])) return { state, lost: 0, matched: new Set(now.keys()) };
   const map = alignPrints(state.prints, now);
   if (edited) pairEdited(map, edited, state.prints.length);
   const originals = remapByParagraph(state.originals, map);
@@ -197,7 +197,8 @@ function readCurrentState(story: Any, edited?: { from: number; to: number }): { 
   if (state.tracking) state.tracking = tracking.record;
   if (state.scale) state.scale = scale.record;
   state.prints = now;
-  return { state, lost: originals.lost + tracking.lost };
+  // Current paragraphs found again in the record: they existed before the edit (only new ones may change hands).
+  return { state, lost: originals.lost + tracking.lost, matched: new Set(map.values()) };
 }
 
 /** Fix the settings the plugin needs, remembering the originals for Remove. */
@@ -546,6 +547,8 @@ function previewBody(story: Any, settings: ApplySettings, scope: { from: number;
     session.prepare(settings);
   } finally {
     port.dispose();
+    // The control layer only held the scratch frame: no helper objects stay in the document (ADR-044; audit 2026-12-03).
+    removeEmptyControlLayer(doc);
   }
   const live: PreviewSession = { story, port, session, state, scope, signature: '' };
   const timings: Record<string, number> = { unbake: tFix - tUnbake, fixSettings: tPrep - tFix, prepare: Date.now() - tPrep };
@@ -568,16 +571,20 @@ export function openPreview(story: Any, settings: ApplySettings, scope: { from: 
  */
 export function resetEdited(story: Any, settings: ApplySettings | undefined, edited: { from: number; to: number; added?: number }, cursor?: number, follow = 0): { live: PreviewSession; report: PreviewReport; cursor?: number; followed: number[] } | undefined {
   // Only paragraphs Flatter set; a paragraph a Return split off one of them (no record yet) belongs to it too.
-  const state = readCurrentState(story, edited)?.state;
+  const current = readCurrentState(story, edited);
+  const state = current?.state;
   if (!state || !(state.baked || state.frozen)) return undefined;
-  const scope = ownedScope(state, edited, Number(story.paragraphs.length));
-  if (!scope) return undefined;
+  // Without fingerprints (old records) nothing is known to be new: no paragraph changes hands.
+  const runs = ownedScope(state, edited, Number(story.paragraphs.length), current.matched ?? new Set(Array.from({ length: Number(story.paragraphs.length) }, (_, k) => k)));
+  if (!runs) return undefined;
+  const scope = { from: runs[0]!.from, to: runs[runs.length - 1]!.to };
   // The story's own settings unless told otherwise: the panel may show another story's.
   const use = settings ?? state.settings;
   return undoableMode('Flatter: Re-set', 'merge', () => {
     // Where the cursor is, counted in the paragraph's text without Flatter's characters.
     let at: { paragraph: number; offset: number } | undefined;
     const cond = story.parent.conditions.itemByName(FROZEN_CONDITION);
+    if (cond.isValid) releaseTyped(story, edited.from, edited.to, cond);
     if (cursor !== undefined) {
       const starts = asArray(story.paragraphs.everyItem().index).map(Number);
       const paragraph = paragraphAt(starts, cursor);
@@ -585,8 +592,22 @@ export function resetEdited(story: Any, settings: ApplySettings | undefined, edi
       const flatter = cursor > start && cond.isValid ? conditionedIn(story.paragraphs.item(paragraph), cond).filter((k) => k < cursor).length : 0;
       at = { paragraph, offset: cursor - start - flatter };
     }
-    // The paragraphs carry Flatter's settings already (a new one from a Return inherits them).
-    const out = previewBody(story, use, scope, false, state, false);
+    // The paragraphs carry Flatter's settings already (a new one from a Return inherits them). Each run on its own: a
+    // paragraph Flatter did not set between two it did stays as it is.
+    let out: { live: PreviewSession; report: PreviewReport } | undefined;
+    let cursorBreaks: { at: number; hyphen?: boolean }[] | undefined;
+    for (const run of runs) {
+      const one = previewBody(story, use, run, false, state, false);
+      if (at && at.paragraph >= run.from && at.paragraph <= run.to) cursorBreaks = one.live.session.bakeList().find((p) => p.index === at!.paragraph)?.breaks ?? [];
+      if (!out) out = one;
+      else {
+        out.report.missed += one.report.missed;
+        out.report.lines = [...out.report.lines, ...one.report.lines];
+        out.report.result = { ...out.report.result, paragraphs: [...out.report.result.paragraphs, ...one.report.result.paragraphs] };
+      }
+    }
+    if (!out) throw new Error('Flatter: nothing to re-set');
+    out.live.scope = scope;
     // Later paragraphs Flatter set whose lines InDesign now breaks on its own (they moved next to a wrap or into a
     // narrower column): re-set too, each on its own. They come after the cursor, so it stays where it is.
     const followed: number[] = [];
@@ -600,10 +621,11 @@ export function resetEdited(story: Any, settings: ApplySettings | undefined, edi
       }
     }
     let moved: number | undefined;
-    if (at) {
+    // Only a cursor in a re-set paragraph moves; elsewhere InDesign's own position stands (its Flatter characters were
+    // not taken out, so counting them off would move it back: audit 2026-12-03).
+    if (at && cursorBreaks) {
       const start = Number(story.paragraphs.item(at.paragraph).index);
-      const list = out.live.session.bakeList().find((p) => p.index === at!.paragraph);
-      const inserted = (list?.breaks ?? []).filter((b) => b.at <= at!.offset).reduce((n, b) => n + (b.hyphen ? 2 : 1), 0);
+      const inserted = cursorBreaks.filter((b) => b.at <= at!.offset).reduce((n, b) => n + (b.hyphen ? 2 : 1), 0);
       moved = Math.min(start + at.offset + inserted, Number(story.characters.length));
       try {
         indesign().app.select(story.insertionPoints.item(moved));
@@ -687,6 +709,15 @@ export function storedSettings(story: Any): ApplySettings | undefined {
 }
 
 /** Remove a story's teeth (and the control layer when it is empty). */
+function removeEmptyControlLayer(doc: Any): void {
+  try {
+    const layer = doc.layers.itemByName(CONTROL_LAYER);
+    if (layer.isValid && Number(layer.pageItems.length) === 0) layer.remove();
+  } catch {
+    /* the layer stays; nothing on it */
+  }
+}
+
 function removeTeeth(doc: Any, story: Any): number {
   const layer = doc.layers.itemByName(CONTROL_LAYER);
   let removed = 0;
@@ -917,6 +948,7 @@ export function startWholeStory(story: Any, settings: ApplySettings = {}): Whole
       resetScaleTo(story, state.scale);
       state.settings = settings;
       delete state.frozen;
+      delete state.set;
       const tFix = Date.now();
       fixSettingsInPlace(story, state);
       // A live rag (a preview) gives way: its teeth and strips go, its tracking is reset before measuring.
@@ -1069,9 +1101,11 @@ function unfreezeInPlace(story: Any, given?: StoryState): number {
       }
     }
   }
-  if (state?.frozen || state?.baked) {
+  if (state?.frozen || state?.baked || state?.set) {
     delete state.frozen;
     delete state.baked;
+    // No paragraph carries fixed breaks any more: none is Flatter's to re-set while typing (audit 2026-12-03).
+    delete state.set;
     story.insertLabel(STORY_LABEL, JSON.stringify(state));
   }
   return removed;
@@ -1094,14 +1128,14 @@ function resetScaleTo(story: Any, base: Record<string, number> | undefined): voi
 }
 
 /** Run a GREP find or change with these settings and put the user's Find/Change GREP settings back afterwards. */
-function withGrep<T>(cond: Any, fn: (app: Any) => T): T {
+function withGrep<T>(cond: Any, fn: (app: Any) => T, findWhat = '[\\n-]'): T {
   const app = indesign().app;
   const NOTHING = indesign().NothingEnum.NOTHING;
   const saved = { find: app.findGrepPreferences.properties, change: app.changeGrepPreferences.properties };
   try {
     app.findGrepPreferences = NOTHING;
     app.changeGrepPreferences = NOTHING;
-    app.findGrepPreferences.findWhat = '[\\n-]';
+    app.findGrepPreferences.findWhat = findWhat;
     app.findGrepPreferences.appliedConditions = [cond];
     return fn(app);
   } finally {
@@ -1135,6 +1169,78 @@ function removeByCondition(text: Any, cond: Any): number {
     return 0;
   }
 }
+
+/**
+ * Text typed right after one of Flatter's fixed breaks takes its condition (i60-condition-inherit, 2026-12-03), and the
+ * next re-set would remove a typed hyphen or Shift+Return as Flatter's own. Before a re-set, the edited paragraphs'
+ * characters that carry the condition but are not Flatter's lose it: every one but a break or a hyphen, a hyphen after
+ * another marked character, a break after a marked break.
+ */
+function releaseTyped(story: Any, from: number, to: number, cond: Any): number {
+  const release: [number, number][] = [];
+  const last = Math.min(to, Number(story.paragraphs.length) - 1);
+  for (let p = Math.max(0, from); p <= last; p++) {
+    const para = story.paragraphs.item(p);
+    if (!para.isValid) continue;
+    try {
+      for (const t of asArray(withGrep(cond, () => para.findGrep(), '[^\\n-]+'))) {
+        const a = Number(t.index);
+        release.push([a, a + Number(t.characters.length) - 1]);
+      }
+    } catch {
+      /* no such characters */
+    }
+    const at = conditionedIn(para, cond);
+    if (!at.length) continue;
+    const first = Math.max(0, at[0]! - 1);
+    const text = Array.from(String(story.characters.itemByRange(first, at[at.length - 1]!).contents));
+    const charAt = (k: number) => text[k - first] ?? '';
+    // Every marked character, typed letters included (as found, before any is released).
+    const flagged = new Set(at);
+    for (const [a, b] of release) for (let k = a; k <= b; k++) flagged.add(k);
+    let prev: number | undefined;
+    let prevOwnHyphen = false;
+    for (const k of at) {
+      // Flatter's hyphen follows an unmarked character; so does its break, or it follows its own hyphen (letters typed
+      // between the two took the mark). Anything else marked was typed after one of its breaks and took the mark there.
+      let between = prev !== undefined;
+      for (let j = (prev ?? k) + 1; between && j < k; j++) between = flagged.has(j);
+      const mine: boolean = !flagged.has(k - 1) || (charAt(k) === '\n' && prevOwnHyphen && between);
+      if (!mine) release.push([k, k]);
+      prevOwnHyphen = mine && charAt(k) === '-';
+      prev = k;
+    }
+  }
+  if (!release.length) return 0;
+  // UXP refuses an empty list of conditions; ExtendScript takes it (2026-12-03).
+  const id = indesign();
+  id.app.insertLabel(RELEASE_LABEL, JSON.stringify({ doc: Number(story.parent.id), story: Number(story.id), ranges: release, name: FROZEN_CONDITION }));
+  try {
+    return Number(id.app.doScript(RELEASE_SCRIPT, id.ScriptLanguage.JAVASCRIPT, [], id.UndoModes.AUTO_UNDO, 'Flatter')) || 0;
+  } catch {
+    return 0;
+  } finally {
+    id.app.insertLabel(RELEASE_LABEL, '');
+  }
+}
+
+const RELEASE_LABEL = 'flatter-release-job';
+/** Takes the condition named in the job off each character of the ranges, keeping any other condition. */
+const RELEASE_SCRIPT = [
+  `var job = eval('(' + app.extractLabel('${RELEASE_LABEL}') + ')');`,
+  'var story = app.documents.itemByID(job.doc).stories.itemByID(job.story);',
+  'var n = 0;',
+  'for (var r = 0; r < job.ranges.length; r++) {',
+  '  for (var k = job.ranges[r][0]; k <= job.ranges[r][1]; k++) {',
+  '    var ch = story.characters.item(k);',
+  '    var cs = ch.appliedConditions;',
+  '    var keep = [];',
+  '    for (var i = 0; i < cs.length; i++) if (cs[i].name !== job.name) keep.push(cs[i]);',
+  '    if (keep.length !== cs.length) { ch.appliedConditions = keep; n++; }',
+  '  }',
+  '}',
+  'n;',
+].join('\n');
 
 /**
  * Story positions of the characters of this paragraph that carry the condition (Flatter's fixed breaks and hyphens).

@@ -268,3 +268,38 @@ describe('forced line breaks after a space', () => {
     expect(withSpace.lines.map((l) => l.width)).toEqual(without.lines.map((l) => l.width));
   });
 });
+
+describe('audit fixes (2026-12-03)', () => {
+  it('keeps a skipped short line when the forced line after it is too wide', () => {
+    const items: Item[] = [
+      { type: 'box', width: 5, text: 'a', wordKey: 'a', wordStart: true, wordEnd: true },
+      { type: 'glue', width: 2.5 },
+      { type: 'box', width: 150, text: 'x', wordKey: 'x', wordStart: true, wordEnd: true },
+      { type: 'penalty', width: 0, flagged: false, forced: true },
+      ...words('bbbb cccc'),
+    ];
+    const plan = solveParagraph(items, { measure: 100 });
+    expect(plan.lines.length).toBeGreaterThan(0);
+    expect(plan.solvedAs).toBe('soft');
+  });
+  it('narrows a precise short line onto its band edge, not 0.01 unit past it', () => {
+    const tracking = { enabled: true, mode: 'precise' as const, max: 10, emSize: 10, wordSpaceMax: 0 };
+    const items = words('aaaaaaaaa bbbbbbbbbb');
+    items.push({ type: 'glue', width: 2.5 });
+    items.push({ type: 'box', width: 80.3337, text: 'ccccccccccccccccccc', wordKey: 'c', wordStart: true, wordEnd: true });
+    items.push({ type: 'glue', width: 2.5 });
+    items.push({ type: 'box', width: 30, text: 'dddddd', wordKey: 'd', wordStart: true, wordEnd: true });
+    const plan = solveParagraph(items, { measure: 100, flatterzone: 20, band: 10, tracking });
+    expect(plan.solvedAs).toBe('strict');
+    expect(plan.lines[1]!.gap).toBeGreaterThanOrEqual(20 - 1e-6);
+  });
+  it('never ends a line at a space before the paragraph end', () => {
+    const items = words('aaaa bbbb cccc dddd eeee ffff gggg');
+    items.push({ type: 'glue', width: 2.5 });
+    const plan = solveParagraph(items, { measure: 80 });
+    expect(plan.lines.every((l) => l.text.trim().length > 0)).toBe(true);
+  });
+  it('rejects a beam of zero instead of failing', () => {
+    expect(() => solveParagraph(words('aaaa bbbb cccc dddd eeee'), { measure: 40, softBeam: 0 })).not.toThrow();
+  });
+});

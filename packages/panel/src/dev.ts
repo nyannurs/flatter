@@ -47,7 +47,7 @@ export interface DevHooks {
   tickInfo: () => { lastTickMs?: number; report: string; status: string; meta: string };
   /** Live typing (ADR-044): where the cursor is after a simulated keystroke (a hidden document has no selection). */
   typed: (cursor: number | undefined) => void;
-  watchInfo: () => { cursor?: number; watching: boolean; storyId?: number; log: { ms: number; paragraphs: string; loose: number; missed: number; timings?: Record<string, number> }[]; benchOpen?: boolean; status: string };
+  watchInfo: () => { cursor?: number; watching: boolean; storyId?: string; log: { ms: number; paragraphs: string; loose: number; missed: number; timings?: Record<string, number> }[]; benchOpen?: boolean; status: string };
   applyWhole: () => void;
 }
 

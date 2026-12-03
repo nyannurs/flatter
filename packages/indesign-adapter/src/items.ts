@@ -137,17 +137,17 @@ export function itemsFromMeasured(chars: readonly string[], advances: readonly n
         }
       });
       if (cuts.size && opts.hardBreaks) {
-        const lead = word.match(/^[^\p{L}]*/u)![0].length;
-        const trail = word.match(/[^\p{L}]*$/u)![0].length;
-        const accepted = opts.hardBreaks(word.slice(lead, word.length - trail));
-        if (accepted) for (const at of [...cuts.keys()]) if (!accepted.includes(at - lead)) cuts.delete(at);
+        const { lead, core, at } = letterCore(local);
+        const accepted = opts.hardBreaks(core)?.map(at);
+        if (accepted) for (const cut of [...cuts.keys()]) if (!accepted.includes(cut - lead)) cuts.delete(cut);
       }
       if (cuts.size === 0 && opts.points) {
-        const lead = word.match(/^[^\p{L}]*/u)![0].length;
-        const trail = word.match(/[^\p{L}]*$/u)![0].length;
-        const core = word.slice(lead, word.length - trail);
+        const { lead, core, at } = letterCore(local);
         if (/^\p{L}+$/u.test(core)) {
-          for (const p of opts.points(core, start + lead)) cuts.set(lead + p.index, { type: 'penalty', width: opts.hyphenWidth, flagged: true, quality: p.quality });
+          for (const p of opts.points(core, start + lead)) {
+            const k = at(p.index);
+            if (k !== undefined) cuts.set(lead + k, { type: 'penalty', width: opts.hyphenWidth, flagged: true, quality: p.quality });
+          }
         }
       }
     }
@@ -155,9 +155,7 @@ export function itemsFromMeasured(chars: readonly string[], advances: readonly n
     local.forEach((ch, i) => {
       if (ch === DISCRETIONARY_LINE_BREAK && i < local.length - 1) cuts.set(i + 1, { type: 'penalty', width: 0, flagged: false });
     });
-    const lead = word.match(/^[^\p{L}]*/u)![0].length;
-    const trail = word.match(/[^\p{L}]*$/u)![0].length;
-    const key = word.slice(lead, word.length - trail).toLowerCase() || undefined;
+    const key = letterCore(local).core.toLowerCase() || undefined;
     const bounds = [...cuts.keys()].sort((a, b) => a - b);
     bounds.push(local.length);
     let from = 0;
@@ -185,6 +183,28 @@ export function itemsFromMeasured(chars: readonly string[], advances: readonly n
       from = to;
     });
   }
+}
+
+/**
+ * A word's letters without leading and trailing punctuation. `lead` counts characters (InDesign's, one per array
+ * element); `at` turns a position in the core string (UTF-16, as the hyphenator counts) into a character position, or
+ * undefined inside a character outside the Basic Multilingual Plane.
+ */
+function letterCore(local: readonly string[]): { lead: number; core: string; at: (index: number) => number | undefined } {
+  const isLetter = (ch: string) => /^\p{L}+$/u.test(ch);
+  let lead = 0;
+  while (lead < local.length && !isLetter(local[lead]!)) lead++;
+  let end = local.length;
+  while (end > lead && !isLetter(local[end - 1]!)) end--;
+  const chars = local.slice(lead, end);
+  const offsets = new Map<number, number>();
+  let u = 0;
+  chars.forEach((ch, k) => {
+    offsets.set(u, k);
+    u += ch.length;
+  });
+  offsets.set(u, chars.length);
+  return { lead, core: chars.join(''), at: (index) => offsets.get(index) };
 }
 
 /**

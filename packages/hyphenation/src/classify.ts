@@ -39,9 +39,12 @@ export interface HyphenatorOptions {
 export interface Hyphenator {
   language: HyphenLanguage;
   /** Every candidate point with its class and the reasons. Empty for words that are never hyphenated. */
-  classify(word: string): ClassifiedPoint[];
-  /** Points for the solver's text builder (all classes; the solver enforces Safe/Normal). */
-  points(word: string): HyphenationPoint[];
+  classify(word: string, extra?: readonly number[]): ClassifiedPoint[];
+  /**
+   * Points for the solver's text builder (all classes; the solver enforces Safe/Normal). `extra`: further candidate
+   * points (InDesign's own), classified C and then put through the exception lists and the hard rules like ours.
+   */
+  points(word: string, extra?: readonly number[]): HyphenationPoint[];
 }
 
 const VOWEL = /^[aeiouäöüy]$/i;
@@ -76,18 +79,22 @@ export function createHyphenator(opts: HyphenatorOptions): Hyphenator {
   }
   const cache = new Map<string, ClassifiedPoint[]>();
 
-  function classify(word: string): ClassifiedPoint[] {
-    const hit = cache.get(word);
+  function classify(word: string, extra?: readonly number[]): ClassifiedPoint[] {
+    const fresh = extra?.length ? extra.filter((i) => Number.isInteger(i) && i > 0 && i < word.length) : [];
+    const cacheKey = fresh.length ? `${word}\u0000${[...new Set(fresh)].sort((a, b) => a - b).join(',')}` : word;
+    const hit = cache.get(cacheKey);
     if (hit) return hit;
-    const result = compute(word);
-    cache.set(word, result);
+    const result = compute(word, fresh);
+    cache.set(cacheKey, result);
     return result;
   }
 
-  function compute(word: string): ClassifiedPoint[] {
-    if (!LETTERS_ONLY.test(word)) return [];
+  function compute(word: string, extra: readonly number[]): ClassifiedPoint[] {
+    // Points InDesign offers in a word we never hyphenate are vetoed, not dropped: the composer could still take them.
+    const vetoAll = (reason: string) => [...new Set(extra)].sort((a, b) => a - b).map((index) => ({ index, quality: 'X' as const, joint: false, reasons: [reason] }));
+    if (!LETTERS_ONLY.test(word)) return vetoAll('not a word of letters only');
     // Plan §5.1: camelCase identifiers and words in capitals (abbreviations) get no points of our own.
-    if (neverHyphenateToken(word)) return [];
+    if (neverHyphenateToken(word)) return vetoAll('never hyphenated (abbreviation, identifier)');
     const key = normalise(word, lang);
     const n = word.length;
     const points = new Map<number, ClassifiedPoint>();
@@ -138,11 +145,17 @@ export function createHyphenator(opts: HyphenatorOptions): Hyphenator {
         p.quality = 'X';
         p.reasons.push(`only ${opinion.name} allows it`);
       }
-      if (ambiguousJoints.includes(i)) {
+      if (ambiguousJoints.includes(i) && p.quality !== 'X') {
         p.quality = 'C';
         p.joint = false;
         p.reasons.push('the word splits into parts in more than one way here');
       }
+    }
+
+    // InDesign's own points that neither source proposed: class C at best, and every veto below applies to them too.
+    for (const i of extra) {
+      if (points.has(i)) continue;
+      get(i).reasons.push('only InDesign allows it');
     }
 
     if (exception && exceptionHit) {
@@ -183,6 +196,7 @@ export function createHyphenator(opts: HyphenatorOptions): Hyphenator {
     }
 
     // Hard rules: never relaxed, independent of any dictionary.
+    const misleading = german ? undefined : lookupInflected(MISLEADING, key, EN_ENDINGS);
     for (const p of [...points.values()]) {
       const i = p.index;
       if ([...word].length < minWordLength) veto(i, `word shorter than ${minWordLength} letters`);
@@ -197,8 +211,9 @@ export function createHyphenator(opts: HyphenatorOptions): Hyphenator {
           if (Math.abs(j - i) === 1 && VOWEL.test(word[Math.min(i, j)]!)) veto(i, 'single vowel at the edge of a word part');
         }
       } else {
-        // Own entries only: words like "constructor" would otherwise find Object.prototype members (crashed Apply).
-        if (Object.hasOwn(MISLEADING_EN, key) && MISLEADING_EN[key]!.includes(i)) veto(i, 'misleading division');
+        // Inflected forms too (reinstated, legends); own entries only: words like "constructor" would otherwise find
+        // Object.prototype members (crashed Apply).
+        if (misleading?.value.includes(i)) veto(i, 'misleading division');
         if (lang === 'en-GB' && !exception && p.quality !== 'X') {
           const inside = britishWholeParts(word).find(([a, b]) => i > a && i < b);
           if (inside) {
@@ -217,9 +232,11 @@ export function createHyphenator(opts: HyphenatorOptions): Hyphenator {
   return {
     language: lang,
     classify,
-    points: (word) => classify(word).map((p) => ({ index: p.index, quality: p.quality })),
+    points: (word, extra) => classify(word, extra).map((p) => ({ index: p.index, quality: p.quality })),
   };
 }
+
+const MISLEADING = new Map(Object.entries(MISLEADING_EN));
 
 function normalise(word: string, lang: HyphenLanguage): string {
   const lower = word.toLowerCase();
