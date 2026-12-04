@@ -109,6 +109,11 @@ export function later(fn: () => void, ms = 0): Later {
   return { cancel: drop };
 }
 
+/** Jobs waiting to run (the panel's busy mark is only real while one of them, or a whole-story job, is waiting). */
+export function pendingCount(): number {
+  return pending.length;
+}
+
 /** Run the jobs whose time has come (from InDesign's idle task). */
 export function pumpLater(): void {
   const now = Date.now();

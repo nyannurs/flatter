@@ -52,6 +52,9 @@ export interface DevHooks {
   applyWhole: () => void;
   /** New version line (ADR-050): show it for a given release tag (or the cached one). */
   update: (tag?: string) => unknown;
+  /** Rescue test (ADR-055): mark the panel busy with no work waiting, or send a click to a control and report busy. */
+  stick: () => unknown;
+  click: (id: string) => unknown;
 }
 
 export function startDevChannel(hooks?: DevHooks): void {
@@ -75,6 +78,8 @@ export function startDevChannel(hooks?: DevHooks): void {
         result = hooks.alarmState();
       } else if (cmd.cmd === 'panel-state' && hooks) result = hooks.alarmState();
       else if (cmd.cmd === 'update' && hooks) result = hooks.update(cmd.tag);
+      else if (cmd.cmd === 'stick' && hooks) result = hooks.stick();
+      else if (cmd.cmd === 'click' && hooks) result = hooks.click(String(cmd.id));
       else if (cmd.cmd === 'forget') {
         // A first start again: no stored self-check, no update answer, no presets (the dev build's own storage).
         localStorage.clear();

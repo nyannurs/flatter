@@ -36,7 +36,7 @@ import {
   type PreviewLine,
   type WholeStoryJob,
 } from '@flatter/indesign-adapter';
-import { idleLoop, later, pumpLater, type IdleLoop, type Later } from './idle.ts';
+import { heartbeat, idleLoop, later, pendingCount, pumpLater, type IdleLoop, type Later } from './idle.ts';
 import { checkDue, isNewer, LATEST_RELEASE_API, RELEASES_PAGE, tagFrom, type UpdateCache } from './update.ts';
 import { startDevChannel } from './dev.ts';
 
@@ -1534,7 +1534,29 @@ function openReleases(): void {
   }
 }
 
+/**
+ * Every click, slider move and change in the panel passes here first (ADR-055). The panel's code runs one thing at a
+ * time, so when a click arrives nothing else is running: work that should have started already starts now, and a
+ * busy mark with no work left waiting is a leftover and goes. The designer's 0.9.1 panel ignored every button, Remove
+ * rag included, with InDesign and the panel's code both idle (2026-12-04).
+ */
+function rescue(): void {
+  try {
+    pumpLater();
+    if (state.busy && !state.job && !pendingCount()) {
+      const now = Date.now();
+      console.warn(`[flatter] the panel was marked busy with no work waiting; continuing (timer ${heartbeat.timer ? now - heartbeat.timer : '?'} ms ago, idle call ${heartbeat.idle ? now - heartbeat.idle : '?'} ms ago)`);
+      state.busy = false;
+      state.pending = false;
+    }
+  } catch {
+    /* never in the way of the click itself */
+  }
+}
+
 function init(): void {
+  // Capture: before any control's own handler.
+  for (const name of ['click', 'input', 'change']) document.addEventListener(name, rescue, true);
   // Measuring documents carry the build's name: the release and the dev panel never close each other's (audit 2026-12-04).
   setBenchOwner(typeof FLATTER_DEV !== 'undefined' && FLATTER_DEV ? 'flatter-dev' : 'flatter');
   // A measuring document left open (a reload of the panel) closes now (2026-12-03).
@@ -1621,6 +1643,15 @@ function init(): void {
       alarmState,
       typed: (cursor: number | undefined) => {
         devCursor = cursor;
+      },
+      stick: () => {
+        state.busy = true;
+        return { busy: state.busy, waiting: pendingCount() };
+      },
+      click: (id: string) => {
+        const before = state.busy;
+        $(id).dispatchEvent(new Event('click'));
+        return { before, after: state.busy, status: String($('status')?.textContent ?? '') };
       },
       update: (tag?: string) => {
         showUpdate(tag ?? readUpdateCache()?.latest);

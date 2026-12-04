@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { later, pumpLater } from '../src/idle.ts';
+import { later, pendingCount, pumpLater } from '../src/idle.ts';
 
 describe('later (ADR-052)', () => {
   afterEach(() => {
@@ -46,5 +46,17 @@ describe('later (ADR-052)', () => {
     vi.advanceTimersByTime(20);
     pumpLater();
     expect(fn).not.toHaveBeenCalled();
+  });
+
+  it('counts waiting jobs until they run or are cancelled (the rescue relies on it)', () => {
+    vi.useFakeTimers();
+    const before = pendingCount();
+    const a = later(() => {}, 10);
+    later(() => {}, 0);
+    expect(pendingCount()).toBe(before + 2);
+    pumpLater();
+    expect(pendingCount()).toBe(before + 1);
+    a.cancel();
+    expect(pendingCount()).toBe(before);
   });
 });
