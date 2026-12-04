@@ -194,10 +194,26 @@ export class FlatterSession {
 
   /** Measure every paragraph and find its hyphenation points. The expensive part; done once. */
   prepare(settings: ApplySettings = {}): void {
+    this.beginPrepare(settings);
+    this.addParagraphs(this.port.paragraphs());
+    this.readBack();
+  }
+
+  /** Prepare in steps (ADR-059): begin, add paragraphs as they are measured, then read the lines back once. */
+  beginPrepare(settings: ApplySettings = {}): void {
     this.settings = settings;
     this.work = [];
     this.probeCheck = { checked: 0, empty: 0 };
-    for (const data of this.port.paragraphs()) {
+  }
+
+  finishPrepare(): void {
+    this.readBack();
+  }
+
+  /** Probe and build the items of these measured paragraphs (in story order, after the ones added before). */
+  addParagraphs(list: readonly ParagraphData[]): void {
+    const settings = this.settings;
+    for (const data of list) {
       // Only spaces or line breaks: nothing to rag (and no line to compare).
       if (!/\S/u.test(data.chars.join(''))) continue;
       const lang = hyphenLanguage(data.language);
@@ -260,7 +276,6 @@ export class FlatterSession {
       });
       this.work.push({ data, measured, items: measured.items, plan: undefined as unknown as Plan, refused: [] });
     }
-    this.readBack();
   }
 
   private readBack(): void {

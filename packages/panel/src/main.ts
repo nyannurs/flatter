@@ -991,7 +991,6 @@ function applyWhole(): void {
   const { chars } = storySize(story);
   const estimate = Math.max(1000, chars * loadRate(tracking));
   const t0 = Date.now();
-  let tMeasured = 0;
   lockPanel(true);
   setStatus('', '');
   $('report').innerHTML = '';
@@ -1031,13 +1030,15 @@ function applyWhole(): void {
         setStatus(`Whole story set and frozen in ${((Date.now() - t0) / 1000).toFixed(1)} s`, r.missed ? 'bad' : 'ok', `${r.paragraphs} paragraphs, ${r.lines} lines.${missed} Cmd+Z or Unfreeze to change it.`, `${r.breaks} fixed line breaks, ${r.hyphens} with a hyphen.`);
         return;
       }
-      if (!tMeasured) tMeasured = Date.now() - t0;
-      // Measuring is one step; the bar then follows the write chunks, the time left their average speed.
-      const elapsedWrite = Date.now() - t0 - tMeasured;
-      const share = tMeasured / Math.max(tMeasured + 1, estimate);
-      const writeShare = p.total ? p.done / p.total : 1;
-      const left = p.done ? (elapsedWrite / p.done) * (p.total - p.done) : Math.max(0, estimate - tMeasured);
-      showProgress(p.phase === 'checking' ? 'Checking the lines…' : 'Writing the line breaks…', share + (1 - share) * writeShare, `${Math.round(writeShare * 100)} %`, `about ${seconds(left)} left`);
+      // The bar follows the whole job (ADR-059): measuring (about two thirds of the time on long stories), planning,
+      // writing the breaks, checking. The time left follows from the speed so far.
+      const part = p.total ? p.done / p.total : 1;
+      const overall = p.phase === 'measuring' ? 0.65 * part : p.phase === 'planning' ? 0.66 : p.phase === 'writing' ? 0.66 + 0.32 * part : 0.98;
+      const elapsed = Date.now() - t0;
+      const left = overall > 0.03 ? (elapsed * (1 - overall)) / overall : Math.max(0, estimate - elapsed);
+      const label = p.phase === 'measuring' ? 'Measuring the text…' : p.phase === 'planning' ? 'Planning the line breaks…' : p.phase === 'checking' ? 'Checking the lines…' : 'Writing the line breaks…';
+      const doneText = p.phase === 'measuring' ? `${p.done} of ${p.total} paragraphs` : `${Math.round(overall * 100)} %`;
+      showProgress(label, overall, doneText, `about ${seconds(left)} left`);
     } catch (e) {
       forgetSession();
       finish();
@@ -1775,8 +1776,14 @@ function init(): void {
       },
       diagnostics: () => diagnosticsText(),
       toggle: (id: string) => {
-        $(id).checked = !$(id).checked;
-        $(id).dispatchEvent(new Event('change'));
+        // A click, as the designer does: Spectrum's checkbox toggles itself and sends its own change event.
+        const el = $(id);
+        const before = !!el.checked;
+        el.click();
+        if (!!el.checked === before) {
+          el.checked = !before;
+          onInput();
+        }
       },
       jobRunning: () => !!state.job,
       stick: () => {

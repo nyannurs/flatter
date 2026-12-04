@@ -917,8 +917,8 @@ export interface WholeStoryResult {
 
 /** Where a Set whole story job stands, for the panel's progress bar. */
 export interface WholeStoryProgress {
-  phase: 'measuring' | 'writing' | 'checking' | 'done';
-  /** Write chunks done and in total (0 of 0 until measuring is done). */
+  phase: 'measuring' | 'planning' | 'writing' | 'checking' | 'done';
+  /** Measuring: paragraphs measured and in total; writing: write chunks done and in total. */
   done: number;
   total: number;
   /** Paragraphs Flatter sets (known after measuring). */
@@ -944,6 +944,14 @@ export interface WholeStoryJob {
 
 const WHOLE_STORY_UNDO = 'Flatter: Set whole story';
 
+/**
+ * Measuring steps of Apply to whole story (ADR-059): a step measures batches until this much time has passed; a batch
+ * grows or shrinks so it takes about MEASURE_BATCH_MS (a panel's calls into InDesign are several times slower than a
+ * script's, and long paragraphs cost more).
+ */
+const MEASURE_STEP_MS = 250;
+const MEASURE_BATCH_MS = 150;
+
 export function startWholeStory(story: Any, settings: ApplySettings = {}): WholeStoryJob {
   const t0 = Date.now();
   const timings: Record<string, number> = {};
@@ -953,6 +961,12 @@ export function startWholeStory(story: Any, settings: ApplySettings = {}): Whole
   let list: ReturnType<FlatterSession['bakeList']> = [];
   let chunks: { breaks?: BreakWrite[]; tracking?: TrackingWrite[] }[] = [];
   let next = 0;
+  /** Measuring in steps (ADR-059): the next paragraph to measure, and the story's paragraph count. */
+  let measureNext = 0;
+  let measureBatch = 2;
+  let session: FlatterSession | undefined;
+  let paragraphCount = 0;
+  let tPrepared = 0;
   let expectedLength = 0;
   let breaks = 0;
   let tWrite = 0;
@@ -983,6 +997,11 @@ export function startWholeStory(story: Any, settings: ApplySettings = {}): Whole
   };
   const fail = (e: unknown): never => {
     phase = 'done';
+    try {
+      port?.dispose();
+    } catch {
+      /* closed */
+    }
     // A failed first step rolled its own undo step back (undoable).
     takeBack();
     // A story closed or deleted meanwhile is the designer's doing, not an InDesign incompatibility.
@@ -1012,30 +1031,75 @@ export function startWholeStory(story: Any, settings: ApplySettings = {}): Whole
       if (state.tracking) port.baseTracking = { ...state.tracking };
       if (state.scale) port.baseScale = { ...state.scale };
       if (settings.tracking?.enabled) port.resetLeftoverTracking();
-      const session = new FlatterSession(port);
+      paragraphCount = Number(story.paragraphs.length);
+      // The record now: if the job stops half-way, Remove still finds the originals.
+      saveState(story, state, port);
+      Object.assign(timings, { fixSettings: Date.now() - tFix });
+    }, story.parent);
+    opened = true;
+    phase = 'measuring';
+    tPrepared = Date.now();
+  };
+
+  /** Stop when the story or the document changed between steps (an edit, Cmd+Z). */
+  const unchanged = (): void => {
+    if (!story.isValid) throw new FlatterUserError('The text changed while Flatter was setting the whole story. Press Apply to whole story again.');
+    if (String(story.parent.undoName) !== WHOLE_STORY_UNDO) {
+      throw new FlatterUserError('The document changed while Flatter was setting the whole story. Press Apply to whole story again.');
+    }
+  };
+
+  /**
+   * Measuring in steps of about a quarter of a second (ADR-059): the letter widths of a few paragraphs at a time go
+   * into the measuring cache, so the panel can redraw its progress bar and take a Cancel in between. On a
+   * 1,248-paragraph story the one measuring step froze the panel for minutes (ADR-058). Nothing is written into the
+   * designer's document here.
+   */
+  const measureSome = (): void => {
+    unchanged();
+    if (!session) {
+      session = new FlatterSession(port!);
+      session.beginPrepare(settings);
+    }
+    const t = Date.now();
+    while (measureNext < paragraphCount && Date.now() - t < MEASURE_STEP_MS) {
+      const to = Math.min(paragraphCount - 1, measureNext + measureBatch - 1);
+      const tb = Date.now();
+      // Probing writes its cache label into the document: inside the job's undo step.
+      undoableMode(WHOLE_STORY_UNDO, 'merge', () => session!.addParagraphs(port!.paragraphsIn(measureNext, to)), story.parent);
+      const ms = Math.max(1, Date.now() - tb);
+      measureBatch = Math.max(1, Math.min(40, Math.round(((to - measureNext + 1) * MEASURE_BATCH_MS) / ms)));
+      measureNext = to + 1;
+    }
+    if (measureNext >= paragraphCount) phase = 'planning';
+  };
+
+  const planAll = (): void => {
+    unchanged();
+    undoableMode(WHOLE_STORY_UNDO, 'merge', () => {
+      const doc = story.parent;
       const tPrep = Date.now();
       try {
-        session.prepare(settings);
+        // Every paragraph is measured and probed: only the read-back of the lines is left.
+        session!.finishPrepare();
       } finally {
-        port.dispose();
+        port!.dispose();
       }
       const tPlan = Date.now();
-      session.plan(settings);
-      list = session.bakeList();
+      session!.plan(settings);
+      list = session!.bakeList();
       let cond = doc.conditions.itemByName(FROZEN_CONDITION);
       if (!cond.isValid) cond = doc.conditions.add({ name: FROZEN_CONDITION });
       cond.visible = true;
-      const writes = port.bakeWrites(list);
+      const writes = port!.bakeWrites(list);
       const split = bakeChunks(writes.tracking, writes.breaks);
       chunks = [...split.breaks.map((b) => ({ breaks: b })), ...split.tracking.map((t) => ({ tracking: t }))];
       breaks = writes.breaks.length;
       trackingWrites = writes.tracking.length;
       expectedLength = Number(story.characters.length);
-      // The record now, not only at the end: if the job stops half-way, Remove still finds the originals.
-      saveState(story, state, port);
-      Object.assign(timings, { fixSettings: tPrep - tFix, prepare: tPlan - tPrep, plan: Date.now() - tPlan });
+      saveState(story, state!, port!);
+      Object.assign(timings, { measure: tPrep - tPrepared, prepare: tPlan - tPrep, plan: Date.now() - tPlan });
     }, story.parent);
-    opened = true;
     phase = chunks.length ? 'writing' : 'checking';
     tWrite = Date.now();
   };
@@ -1097,7 +1161,9 @@ export function startWholeStory(story: Any, settings: ApplySettings = {}): Whole
   const job: WholeStoryJob = {
     step() {
       try {
-        if (phase === 'measuring') measure();
+        if (!opened && phase === 'measuring') measure();
+        else if (phase === 'measuring') measureSome();
+        else if (phase === 'planning') planAll();
         else if (phase === 'writing') write();
         else if (phase === 'checking') {
           job.result = check();
@@ -1112,9 +1178,14 @@ export function startWholeStory(story: Any, settings: ApplySettings = {}): Whole
     },
     cancel() {
       phase = 'done';
+      try {
+        port?.dispose();
+      } catch {
+        /* closed */
+      }
       return takeBack();
     },
-    progress: () => ({ phase, done: next, total: chunks.length, paragraphs: list.length }),
+    progress: () => (phase === 'measuring' || phase === 'planning' ? { phase, done: measureNext, total: paragraphCount, paragraphs: paragraphCount } : { phase, done: next, total: chunks.length, paragraphs: list.length }),
   };
   return job;
 }

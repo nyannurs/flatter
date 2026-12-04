@@ -587,6 +587,27 @@ export class DomPort implements Port {
     return -1;
   }
 
+  /**
+   * Read and measure these paragraphs (ADR-059) and add them to the port's paragraph list: Apply to whole story prepares
+   * a few paragraphs per step, and afterwards the port knows them all, as after one paragraphs() call.
+   */
+  paragraphsIn(from: number, to: number): ParagraphData[] {
+    const only = this.only;
+    const before = this.paragraphsCache;
+    this.only = { from, to };
+    this.paragraphsCache = undefined;
+    try {
+      const batch = this.paragraphs();
+      this.paragraphsCache = [...(before ?? []), ...batch];
+      return batch;
+    } catch (e) {
+      this.paragraphsCache = before;
+      throw e;
+    } finally {
+      this.only = only;
+    }
+  }
+
   paragraphs(): ParagraphData[] {
     if (this.paragraphsCache) return this.paragraphsCache;
     const story = this.story;
