@@ -781,6 +781,31 @@ export class DomPort implements Port {
     const text = Array.from(String(story.contents));
     const frames = this.frames();
     const containers = asArray(story.textContainers);
+    // Only the frames that hold the paragraphs worked on, and two after them (a re-plan may push lines on) (2026-12-04:
+    // in a 1,248-paragraph story threaded through 171 frames a re-set after typing read every line of every frame,
+    // 3.4 s of 5.2 s in a script). Whole-story work (no scope) reads them all.
+    let fromC = 0;
+    let toC = containers.length - 1;
+    if (this.only && this.paraStarts.length && containers.length > 3) {
+      const frameIndex = (charIndex: number): number | undefined => {
+        try {
+          const f = asArray(story.characters.item(Math.max(0, Math.min(text.length - 1, charIndex))).parentTextFrames)[0];
+          if (!f) return undefined;
+          const k = frames.findIndex((x) => x.id === Number(f.id));
+          return k >= 0 ? k : undefined;
+        } catch {
+          return undefined;
+        }
+      };
+      const a = this.paraStarts[Math.max(0, this.only.from)] ?? 0;
+      const next = this.paraStarts[this.only.to + 1];
+      const b = next !== undefined ? next - 1 : text.length - 1;
+      const fa = frameIndex(a);
+      const fb = frameIndex(b);
+      if (fa !== undefined) fromC = fa;
+      // The scope's end is overset (no frame): read on to the last frame.
+      if (fb !== undefined) toC = Math.min(containers.length - 1, fb + 2);
+    }
     const dataOf = new Map((this.paragraphsCache ?? []).map((p) => [p.index, p]));
     const out: ReadLine[] = [];
     const lineInPara = new Map<number, number>();
@@ -789,6 +814,7 @@ export class DomPort implements Port {
     const columnBase: number[] = [];
     frames.reduce((n, f, k) => ((columnBase[k] = n), n + f.columns.length), 0);
     containers.forEach((container: Any, ci: number) => {
+      if (ci < fromC || ci > toC) return;
       // Lines are read per frame: overset lines have no baseline, and reading them throws.
       const lines = container.lines;
       const n = lines.length;
@@ -849,49 +875,50 @@ export class DomPort implements Port {
    * before (2026-10-30). Jump-object and next-column wraps are left out: InDesign moves those lines, it does not
    * shorten them, and the read-back already shows where they went.
    */
-  private obstacles: Map<number, number[][]> | undefined;
+  private obstacles = new Map<number, number[][]>();
+  /** Layers whose objects never narrow text: Flatter's own, hidden ones that suppress wrap. */
+  private skippedLayers: Set<number> | undefined;
 
-  private wrapObstacles(): Map<number, number[][]> {
-    if (this.obstacles) return this.obstacles;
-    const out = new Map<number, number[][]>();
-    const containers = asArray(this.story.textContainers) as Any[];
-    const own = new Set(containers.map((f: Any) => Number(f.id)));
-    // Pages where every frame of this story ignores text wrap: no object narrows its lines there (audit 2026-12-04;
-    // Flatter no longer switches "Ignore Text Wrap" off).
-    const wrapped = new Set<number>();
-    const ignoring = new Set<number>();
-    for (const f of containers) {
+  /**
+   * The wrap objects on one page, read the first time a line on that page needs them (2026-12-04: reading every page
+   * item of a 70-page document for one re-set cost about a second in a script).
+   */
+  private obstaclesOn(page: number): number[][] {
+    const have = this.obstacles.get(page);
+    if (have) return have;
+    const out: number[][] = [];
+    this.obstacles.set(page, out);
+    const frames = this.frames();
+    const onPage = frames.filter((f) => f.page === page);
+    // Every frame of this story on the page ignores text wrap: no object narrows its lines there (ADR-049).
+    if (onPage.length && onPage.every((f) => f.ignoreWrap)) return out;
+    if (!this.skippedLayers) {
+      this.skippedLayers = new Set();
+      for (const layer of asArray(this.doc.layers.everyItem().getElements()) as Any[]) {
+        const name = String(layer.name);
+        if (name === CONTROL_LAYER || name === BAND_LAYER || (!layer.visible && layer.suppressTextWrapWhenHidden)) this.skippedLayers.add(Number(layer.id));
+      }
+    }
+    const own = new Set(frames.map((f) => f.id));
+    let items: Any[] = [];
+    try {
+      items = asArray(this.doc.pages.item(page).allPageItems) as Any[];
+    } catch {
+      return out;
+    }
+    for (const it of items) {
       try {
-        const page = Number(f.parentPage?.documentOffset);
-        if (f.textFramePreferences.ignoreWrap) ignoring.add(page);
-        else wrapped.add(page);
+        if (own.has(Number(it.id)) || this.skippedLayers.has(Number(it.itemLayer?.id))) continue;
+        const wrap = it.textWrapPreferences;
+        const mode = String(wrap.textWrapMode);
+        if (mode === 'NONE' || mode === 'JUMP_OBJECT_TEXT_WRAP' || mode === 'NEXT_COLUMN_TEXT_WRAP' || wrap.inverse) continue;
+        const b = asArray(it.geometricBounds).map(Number);
+        const off = asArray(wrap.textWrapOffset).map(Number);
+        out.push([b[0]! - (off[0] ?? 0), b[1]! - (off[1] ?? 0), b[2]! + (off[2] ?? 0), b[3]! + (off[3] ?? 0)]);
       } catch {
-        /* a frame on the pasteboard */
+        /* an item without wrap preferences */
       }
     }
-    for (const layer of asArray(this.doc.layers.everyItem().getElements()) as Any[]) {
-      const name = String(layer.name);
-      if (name === CONTROL_LAYER || name === BAND_LAYER) continue;
-      if (!layer.visible && layer.suppressTextWrapWhenHidden) continue;
-      for (const it of asArray(layer.allPageItems) as Any[]) {
-        try {
-          const wrap = it.textWrapPreferences;
-          const mode = String(wrap.textWrapMode);
-          if (mode === 'NONE' || mode === 'JUMP_OBJECT_TEXT_WRAP' || mode === 'NEXT_COLUMN_TEXT_WRAP' || wrap.inverse) continue;
-          if (own.has(Number(it.id)) || !it.parentPage) continue;
-          const page = Number(it.parentPage.documentOffset);
-          if (ignoring.has(page) && !wrapped.has(page)) continue;
-          const b = asArray(it.geometricBounds).map(Number);
-          const off = asArray(wrap.textWrapOffset).map(Number);
-          const boxes = out.get(page) ?? [];
-          boxes.push([b[0]! - (off[0] ?? 0), b[1]! - (off[1] ?? 0), b[2]! + (off[2] ?? 0), b[3]! + (off[3] ?? 0)]);
-          out.set(page, boxes);
-        } catch {
-          /* an item without wrap preferences */
-        }
-      }
-    }
-    this.obstacles = out;
     return out;
   }
 
@@ -905,8 +932,8 @@ export class DomPort implements Port {
   }
 
   private wrapNarrowed(page: number, baseline: number, size: number, left: number, right: number): [number, number] {
-    const boxes = this.wrapObstacles().get(page);
-    if (!boxes) return [left, right];
+    const boxes = this.obstaclesOn(page);
+    if (!boxes.length) return [left, right];
     const top = baseline - size * 0.75;
     const bottom = baseline + size * 0.25;
     for (const [t, l, b, r] of boxes) {
@@ -1486,9 +1513,14 @@ export class DomPort implements Port {
 
   // --- helpers -------------------------------------------------------------
 
-  private frames(): { page: number; rightHand: boolean; left: number; right: number; top: number; bottom: number; columns: { left: number; right: number; gutter: number }[] }[] {
+  /** The story's frames, read once per port (a port lives for one Preview, re-set or whole-story job). */
+  private framesCache: { id: number; ignoreWrap: boolean; page: number; rightHand: boolean; left: number; right: number; top: number; bottom: number; columns: { left: number; right: number; gutter: number }[] }[] | undefined;
+
+  private frames(): { id: number; ignoreWrap: boolean; page: number; rightHand: boolean; left: number; right: number; top: number; bottom: number; columns: { left: number; right: number; gutter: number }[] }[] {
     const containers = asArray(this.story.textContainers);
-    return containers.map((f: Any) => {
+    // Read again when frames were added or removed (a frame threaded on, overset text placed).
+    if (this.framesCache && this.framesCache.length === containers.length) return this.framesCache;
+    return (this.framesCache = containers.map((f: Any) => {
       const [top, left, bottom, right] = f.geometricBounds.map(Number);
       const prefs = f.textFramePreferences;
       const inset = asArray(prefs.insetSpacing).map(Number);
@@ -1508,8 +1540,8 @@ export class DomPort implements Port {
       } catch {
         /* on the pasteboard */
       }
-      return { page: Number(f.parentPage?.documentOffset ?? 0), rightHand, left, right, top: top + it!, bottom: bottom - ib!, columns };
-    });
+      return { id: Number(f.id), ignoreWrap: !!prefs.ignoreWrap, page: Number(f.parentPage?.documentOffset ?? 0), rightHand, left, right, top: top + it!, bottom: bottom - ib!, columns };
+    }));
   }
 
   private columnWidth(): number {

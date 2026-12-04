@@ -14,6 +14,7 @@
 import { benchLog, DomPort, keptBenchState, liveUpdate, liveVerify, openSession, removeFlatter } from '@flatter/indesign-adapter';
 import { runBench, type BenchConfig } from './bench.ts';
 import { idleLoop } from './idle.ts';
+import { soak } from './soak.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -57,6 +58,9 @@ export interface DevHooks {
   click: (id: string) => unknown;
   /** The Copy diagnostics text (ADR-057). */
   diagnostics: () => string;
+  /** Stress run (soak.ts): change a checkbox as a click does; whether Apply to whole story is running. */
+  toggle: (id: string) => void;
+  jobRunning: () => boolean;
 }
 
 export function startDevChannel(hooks?: DevHooks): void {
@@ -82,6 +86,7 @@ export function startDevChannel(hooks?: DevHooks): void {
       else if (cmd.cmd === 'update' && hooks) result = hooks.update(cmd.tag);
       else if (cmd.cmd === 'stick' && hooks) result = hooks.stick();
       else if (cmd.cmd === 'diagnostics' && hooks) result = { text: hooks.diagnostics() };
+      else if (cmd.cmd === 'soak' && hooks) result = await soak(hooks, cmd);
       else if (cmd.cmd === 'click' && hooks) result = hooks.click(String(cmd.id));
       else if (cmd.cmd === 'forget') {
         // A first start again: no stored self-check, no update answer, no presets (the dev build's own storage).

@@ -1774,6 +1774,11 @@ function init(): void {
         devCursor = cursor;
       },
       diagnostics: () => diagnosticsText(),
+      toggle: (id: string) => {
+        $(id).checked = !$(id).checked;
+        $(id).dispatchEvent(new Event('change'));
+      },
+      jobRunning: () => !!state.job,
       stick: () => {
         state.busy = true;
         return { busy: state.busy, waiting: pendingCount() };
