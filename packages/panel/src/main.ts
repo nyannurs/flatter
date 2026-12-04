@@ -125,6 +125,9 @@ interface Watch {
   changedAt?: number;
   /** The cursor's paragraph (start and text) at the last poll: a letter typed over a selected one keeps the length. */
   sample?: { start: number; text: string };
+  /** The cheap signals at the last check (cursor paragraph, undo step) and when the story length was last read (ADR-056). */
+  cheap?: string;
+  lengthAt?: number;
   lastActivity: number;
   benchOpen: boolean;
   /** The last re-sets, for the dev test. */
@@ -1236,6 +1239,9 @@ function resetBaseline(w: Watch): void {
   w.paragraphs = Number(w.story.paragraphs.length);
   w.min = w.max = w.changedAt = undefined;
   w.sample = cursorParagraph(w.story);
+  // The next check compares the cheap signals afresh and reads the length once.
+  w.cheap = undefined;
+  w.lengthAt = undefined;
   // Flatter just wrote with a bench that it kept open: the idle close counts from now (audit 2026-12-03).
   w.benchOpen = true;
   w.lastActivity = Date.now();
@@ -1321,13 +1327,36 @@ function pollTyping(): void {
   }
 }
 
+/** How often the story length is read without a cheap signal changing (an edit made some other way: a script, Find/Change). */
+const LENGTH_EVERY_MS = 2000;
+
 function pollOnce(w: Watch): void {
   const now = Date.now();
   try {
     if (!w.story.isValid) return stopWatching();
+    // Cheap signals first (ADR-056): the length of a long story costs about 5 ms to read from a script and several
+    // times that from the panel, ten times a second; in the designer's 185,000-character story clicks in the panel got
+    // lost meanwhile. Typing changes the cursor's paragraph; the length is read when a signal changed, or now and then.
+    const sample = cursorParagraph(w.story);
+    let undo = '';
+    try {
+      undo = String(w.story.parent.undoName);
+    } catch {
+      /* no document */
+    }
+    const cheap = `${undo}\u0000${sample?.start ?? ''}\u0000${sample?.text ?? ''}`;
+    if (cheap === w.cheap && now - (w.lengthAt ?? 0) < LENGTH_EVERY_MS) {
+      if (w.changedAt !== undefined && now - w.changedAt >= TYPING_PAUSE_MS) resetTyped(w);
+      else if (w.changedAt === undefined && w.benchOpen && now - w.lastActivity > BENCH_IDLE_MS) {
+        closeKeptBench();
+        w.benchOpen = false;
+      }
+      return;
+    }
+    w.cheap = cheap;
+    w.lengthAt = now;
     const length = Number(w.story.length);
     // A letter typed over a selected letter keeps the length: the cursor's paragraph text tells (audit 2026-12-03).
-    const sample = cursorParagraph(w.story);
     const retyped = length === w.length && !!sample && !!w.sample && sample.start === w.sample.start && sample.text !== w.sample.text;
     w.sample = sample;
     if (length !== w.length || retyped) {
