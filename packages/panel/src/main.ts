@@ -37,6 +37,10 @@ import {
   type WholeStoryJob,
 } from '@flatter/indesign-adapter';
 import { heartbeat, idleLoop, later, pendingCount, pumpLater, type IdleLoop, type Later } from './idle.ts';
+import { DiagnosticLog, formatDiagnostics } from './diagnostics.ts';
+
+/** What the panel did lately, for Copy diagnostics (ADR-057). */
+const diag = new DiagnosticLog();
 import { checkDue, isNewer, LATEST_RELEASE_API, RELEASES_PAGE, tagFrom, type UpdateCache } from './update.ts';
 import { startDevChannel } from './dev.ts';
 
@@ -496,6 +500,7 @@ function senseHint(v: number): string {
 }
 
 function setStatus(text: string, kind: 'ok' | 'bad' | 'err' | '' = '', meta = '', details = ''): void {
+  if (text) diag.add(kind === 'err' ? 'error' : 'status', meta ? `${text} · ${meta}` : text);
   const el = $('status');
   el.textContent = text;
   el.className = kind;
@@ -701,6 +706,7 @@ function escapeHtml(s: string): string {
 
 function fail(e: unknown): void {
   const message = String((e as Error)?.message ?? e);
+  diag.add('error', `${message} @ ${String((e as Error)?.stack ?? '').split('\n').slice(1, 3).map((l) => l.trim()).join(' ← ')}`);
   if (isUserError(e)) {
     setStatus('Flatter could not finish', 'err', message);
     return;
@@ -742,7 +748,7 @@ function alarmState(): { visible: boolean; text: string; status: string; version
   return { visible: $('alarm').style.display !== 'none', text: String($('alarmText').textContent ?? ''), status: String($('status').textContent ?? ''), version: FLATTER_VERSION };
 }
 
-function loadCheck(): { indesign: string; plugin: string; ok: boolean } | undefined {
+function loadCheck(): { indesign: string; plugin: string; ok: boolean; at?: string; ms?: number; checks?: string[] } | undefined {
   try {
     return JSON.parse(localStorage.getItem(CHECK_KEY) ?? 'null') ?? undefined;
   } catch {
@@ -752,7 +758,8 @@ function loadCheck(): { indesign: string; plugin: string; ok: boolean } | undefi
 
 function storeCheck(r: SelfCheckResult): void {
   try {
-    localStorage.setItem(CHECK_KEY, JSON.stringify({ indesign: r.indesign, plugin: FLATTER_VERSION, ok: r.ok, at: new Date().toISOString() }));
+    const checks = r.checks.map((c) => `${c.ok ? 'ok  ' : 'FAIL'} ${c.name}${c.ok ? '' : `: ${c.detail}`}`);
+    localStorage.setItem(CHECK_KEY, JSON.stringify({ indesign: r.indesign, plugin: FLATTER_VERSION, ok: r.ok, at: new Date().toISOString(), ms: r.ms, checks }));
   } catch {
     /* no storage: the check runs again next time */
   }
@@ -1569,17 +1576,108 @@ function openReleases(): void {
  * busy mark with no work left waiting is a leftover and goes. The designer's 0.9.1 panel ignored every button, Remove
  * rag included, with InDesign and the panel's code both idle (2026-12-04).
  */
-function rescue(): void {
+function rescue(e?: Any): void {
   try {
+    if (e && e.type !== 'input') {
+      let el = e.target;
+      while (el && !el.id && el.parentElement) el = el.parentElement;
+      if (el?.id && el.id !== 'diagnostics') diag.add('action', `${e.type} ${el.id}${state.busy ? ' (busy)' : ''}`);
+    }
     pumpLater();
     if (state.busy && !state.job && !pendingCount()) {
       const now = Date.now();
-      console.warn(`[flatter] the panel was marked busy with no work waiting; continuing (timer ${heartbeat.timer ? now - heartbeat.timer : '?'} ms ago, idle call ${heartbeat.idle ? now - heartbeat.idle : '?'} ms ago)`);
+      const line = `the panel was marked busy with no work waiting; continuing (timer ${heartbeat.timer ? now - heartbeat.timer : '?'} ms ago, idle call ${heartbeat.idle ? now - heartbeat.idle : '?'} ms ago)`;
+      console.warn(`[flatter] ${line}`);
+      diag.add('note', line);
       state.busy = false;
       state.pending = false;
     }
   } catch {
     /* never in the way of the click itself */
+  }
+}
+
+/** The diagnostics report: facts about this InDesign and the panel's state, the self-check, the last events. */
+function diagnosticsText(): string {
+  const now = Date.now();
+  const facts: [string, string | number | boolean | undefined][] = [];
+  const fact = (label: string, read: () => string | number | boolean | undefined) => {
+    try {
+      facts.push([label, read()]);
+    } catch (e) {
+      facts.push([label, `(could not read: ${String((e as Error)?.message ?? e)})`]);
+    }
+  };
+  let locale = '';
+  let uxp = '';
+  try {
+    locale = String(app.locale);
+  } catch {
+    /* unknown */
+  }
+  try {
+    uxp = String(require('uxp').versions?.uxp ?? '');
+  } catch {
+    /* unknown */
+  }
+  let platform = '';
+  try {
+    const os = require('os');
+    platform = `${String(os.platform())} ${String(os.release?.() ?? '')}`.trim();
+  } catch {
+    /* unknown */
+  }
+  fact('Open documents', () => Number(app.documents.length));
+  const story = workingStory();
+  if (story) {
+    fact('Story', () => { const s = storySize(story); return `${s.paragraphs} ¶, ${s.chars} characters, ${Number(story.textContainers.length)} frames`; });
+    fact('Story language', () => languageShown?.name || undefined);
+    fact('Flatter on this story', () => (isFrozen(story) ? 'frozen (Apply to whole story)' : hasFixedBreaks(story) ? 'preview breaks' : storedSettings(story) ? 'settings stored' : 'no'));
+    fact('Document units', () => String(story.parent.viewPreferences.horizontalMeasurementUnits));
+  } else facts.push(['Story', 'none selected']);
+  fact('Busy', () => state.busy);
+  fact('Whole-story job running', () => !!state.job);
+  fact('Watching for typing', () => !!state.watch);
+  fact('Preview paragraphs', () => (state.preview ? `${state.preview.from + 1}–${state.preview.to + 1}` : undefined));
+  fact('Work waiting', () => pendingCount());
+  fact('Panel timer last ran', () => (heartbeat.timer ? `${now - heartbeat.timer} ms ago` : 'never'));
+  fact('InDesign idle call last ran', () => (heartbeat.idle ? `${now - heartbeat.idle} ms ago` : 'never'));
+  fact('Typing check', () => (pollStats.n ? `${pollStats.n} checks, mean ${(pollStats.total / pollStats.n).toFixed(1)} ms, max ${pollStats.max} ms` : undefined));
+  fact('Settings', () => JSON.stringify(settingsFromUI()));
+  const check = loadCheck();
+  return formatDiagnostics(
+    {
+      flatter: FLATTER_VERSION,
+      indesign: String(app.version),
+      platform,
+      locale,
+      uxp,
+      facts,
+      selfCheck: check ? [`${check.ok ? 'passed' : 'FAILED'} on InDesign ${check.indesign}, Flatter ${check.plugin}${check.at ? `, ${check.at}` : ''}${check.ms ? ` (${check.ms} ms)` : ''}`, ...(check.checks ?? [])] : ['not run yet'],
+    },
+    diag.list(),
+    now,
+  );
+}
+
+/** Copy the diagnostics to the clipboard; if the clipboard refuses, show the text to select by hand. */
+function copyDiagnostics(): void {
+  const text = diagnosticsText();
+  const note = $('diagnosticsNote');
+  const shown = () => {
+    note.style.display = '';
+    note.textContent = 'Copied. Paste it into an email or message to the developer.';
+  };
+  try {
+    const clip = (navigator as Any).clipboard;
+    const done = clip?.setContent ? clip.setContent({ 'text/plain': text }) : clip?.writeText ? clip.writeText(text) : Promise.reject(new Error('no clipboard'));
+    Promise.resolve(done).then(shown, () => {
+      $('alarmDetails').value = text;
+      $('alarm').style.display = 'block';
+      $('alarmText').textContent = 'Select the text below and press Cmd+C (Ctrl+C on Windows).';
+    });
+  } catch {
+    $('alarmDetails').value = text;
   }
 }
 
@@ -1661,6 +1759,8 @@ function init(): void {
     if (el?.dataset?.l !== undefined) jumpTo(Number(el.dataset.p), Number(el.dataset.l));
   });
   $('update').addEventListener('click', openReleases);
+  $('diagnostics').addEventListener('click', copyDiagnostics);
+  diag.add('note', `panel started (${environment()})`);
   // A few seconds after start, so the first selection and Preview never wait for the network.
   later(() => void checkForUpdate(), 4000);
   listenForSelection();
@@ -1673,6 +1773,7 @@ function init(): void {
       typed: (cursor: number | undefined) => {
         devCursor = cursor;
       },
+      diagnostics: () => diagnosticsText(),
       stick: () => {
         state.busy = true;
         return { busy: state.busy, waiting: pendingCount() };

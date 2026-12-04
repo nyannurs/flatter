@@ -35,6 +35,7 @@
   .progress-row { display: flex; flex-direction: row; justify-content: space-between; flex-wrap: wrap; }
   .locked { opacity: 0.45; }
   #status { margin-top: 8px; font-weight: bold; }
+  .diag-row { margin-top: 16px; }
   #update { display: block; margin: 0 0 6px; font-size: 12px; cursor: pointer; }
   .ok { color: #2d9d4f; }
   .bad { color: #d7a015; }
@@ -174,6 +175,11 @@
 
   <!-- Problems and notes at the bottom: their length changes after every slider move, and the sliders above must not jump. -->
   <div id="report"></div>
+  <!-- Copy diagnostics (ADR-057): what the panel did lately and its state, for a message to the developer. -->
+  <div class="quiet diag-row">
+    <sp-action-button id="diagnostics" size="s" quiet>Copy diagnostics</sp-action-button>
+  </div>
+  <sp-body size="XS" class="dim" id="diagnosticsNote" style="display: none"></sp-body>
   <script src="index.js"></script>
 </div>
 </body>
