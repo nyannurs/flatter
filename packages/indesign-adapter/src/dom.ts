@@ -443,8 +443,32 @@ export interface PreviewSession {
   session: FlatterSession;
   state: StoryState;
   scope: { from: number; to: number };
-  /** storySignature after the last write: anything else means the text was edited. */
+  /** scopeSignature after the last write: anything else means the text was edited. */
   signature: string;
+}
+
+/**
+ * What a preview's slider ticks compare (2026-12-04): the previewed paragraphs' text, start and the formatting that
+ * changes widths, plus the story's length and paragraph count (an edit elsewhere that adds or removes text or
+ * paragraphs moves the preview). The whole-story signature read every paragraph's font and language one by one: in
+ * the designer's 1,013-paragraph story (185,000 characters, 87 frames) each tick did that twice and the panel seemed
+ * to hang.
+ */
+export function scopeSignature(story: Any, scope: { from: number; to: number }): string {
+  try {
+    const paras = story.paragraphs;
+    const parts = [String(story.length), String(paras.length)];
+    for (let p = scope.from; p <= scope.to; p++) {
+      const para = paras.item(p);
+      if (!para.isValid) break;
+      const font = para.appliedFont;
+      const language = para.appliedLanguage;
+      parts.push(String(para.index), String(para.contents), String(para.pointSize), String(font?.name ?? font), String(para.horizontalScale), String(para.kerningMethod), String(language?.name ?? language), String(para.justification));
+    }
+    return parts.join('\u0000');
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -537,8 +561,8 @@ function bakePreview(live: PreviewSession, settings: ApplySettings, timings: Rec
   Object.assign(timings, { plan: tPlan - t0, write: tWrite - tPlan, read: Date.now() - tWrite });
   const tSave = Date.now();
   saveState(story, live.state, port);
-  // A re-set while typing needs no signature (it reads the whole story; slider ticks compare it).
-  if (sign) live.signature = storySignature(story);
+  // A re-set while typing needs no signature (slider ticks compare it; a re-set makes the next tick measure again).
+  if (sign) live.signature = scopeSignature(story, live.scope);
   timings.save = Date.now() - tSave;
   return { result, lines, missed, ms: 0, timings };
 }
@@ -718,7 +742,7 @@ export function looseParagraphs(story: Any, from: number, to: number): number[] 
 /** The preview's text was edited since Flatter last wrote it. */
 export function previewIsStale(live: PreviewSession): boolean {
   if (!live.story?.isValid) return true;
-  return storySignature(live.story) !== live.signature;
+  return scopeSignature(live.story, live.scope) !== live.signature;
 }
 
 /** Set a story in strict alternating rag. One undo step. */
