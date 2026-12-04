@@ -608,6 +608,9 @@ export function lineMeasuresFor(data: ParagraphData, slots: readonly LineSlot[])
     const [l, r] = textArea(s.columnBounds, [s.columnLeft, s.columnRight], indents, false);
     return r - l;
   });
+  // A line with no room left (indents, text wrap) is planned at the paragraph's own measure: InDesign then breaks it
+  // as it can and the read-back reports it, instead of the solver refusing the whole preview (2026-12-04).
+  for (let i = 0; i < out.length; i++) if (!(out[i]! > 1)) out[i] = data.measure;
   return out.every((m) => Math.abs(m - data.measure) < 0.01) ? undefined : out;
 }
 

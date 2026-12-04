@@ -289,3 +289,14 @@ describe('itemsFromMeasured with characters outside the Basic Multilingual Plane
     expect(boxes).toEqual(['a\u{1D4B6}b', 'cdef']);
   });
 });
+
+describe('line measures beside text wrap (2026-12-04)', () => {
+  it('plans a line with no room left at the paragraph measure instead of a negative width', async () => {
+    const { lineMeasuresFor } = await import('../src/apply.ts');
+    const data = { index: 0, chars: [], advances: [], language: 'English: USA', hyphenWidth: 3, size: 10, leading: 12, measure: 200, columnWidth: 200, firstLineIndent: 0, leftIndent: 0, rightIndent: 0 };
+    const slot = (left: number, right: number) => ({ page: 0, baseline: 100, startX: left, columnLeft: left, columnRight: right, columnBounds: [0, 200] as [number, number], gutter: 0, size: 10 });
+    // Line 2: a wrap box moved the start past the end (the artboard frame of a placed PDF over the whole column).
+    const widths = lineMeasuresFor(data, [slot(0, 200), slot(797, 200), slot(50, 200)]);
+    expect(widths).toEqual([200, 200, 150]);
+  });
+});

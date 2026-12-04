@@ -911,6 +911,10 @@ export class DomPort implements Port {
     const bottom = baseline + size * 0.25;
     for (const [t, l, b, r] of boxes) {
       if (b! <= top || t! >= bottom || r! <= left || l! >= right) continue;
+      // A box over the whole line: InDesign would have put no line here, so the object's real wrap shape (a contour,
+      // the outline InDesign detected in a placed PDF or image) leaves room the box does not show. The box is no
+      // guide for this line; leave it out (2026-12-04: a placed PDF's artboard frame made a line -597 pt wide).
+      if (l! <= left + 0.5 && r! >= right - 0.5) continue;
       if (l! <= left + 0.5) left = Math.max(left, r!);
       else right = Math.min(right, l!);
     }
