@@ -300,3 +300,17 @@ describe('line measures beside text wrap (2026-12-04)', () => {
     expect(widths).toEqual([200, 200, 150]);
   });
 });
+
+describe('value runs (ADR-060)', () => {
+  it('joins consecutive paragraphs with the same value, in paragraph order', async () => {
+    const { valueRuns } = await import('../src/runs.ts');
+    const runs = valueRuns<number>([[3, 0], [1, 0], [2, 0], [5, 10], [6, 10], [8, 10], [4, 0]]);
+    expect(runs).toEqual([[1, 4, 0], [5, 6, 10], [8, 8, 10]]);
+  });
+
+  it('compares values with the given test and skips repeated or invalid paragraph numbers', async () => {
+    const { valueRuns } = await import('../src/runs.ts');
+    const same = (a: number, b: number) => Math.abs(a - b) < 0.01;
+    expect(valueRuns<number>([[0, 1.001], [1, 1.004], [1, 9], [-1, 3], [2.5, 3]], same)).toEqual([[0, 1, 1.001]]);
+  });
+});

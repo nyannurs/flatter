@@ -7,6 +7,7 @@ import { bakeChunks, insertedLength, type BreakWrite, type TrackingWrite } from 
 import { DEFAULT_MAX_ROUNDS, FlatterSession, type ApplyResult, type ApplySettings } from './apply.ts';
 import { asArray, CONTROL_LAYER, controlLayer, DomPort, indesign, localNames, readLanguageRuns, removeBands, TOOTH_LABEL, type Any, type SetLine } from './dom-port.ts';
 import { paragraphLanguages, rememberLocale } from './languages.ts';
+import { valueRuns } from './runs.ts';
 import { ownedScope, pairEdited, alignPrints, paragraphAt, paragraphPrint, remapByParagraph } from './paragraph-match.ts';
 import { checkParagraph, checkStory, FIXED_FROM_AUTO, keepsAlignment, REQUIRED_SETTINGS, type SettingIssue, type SettingValue } from './settings.ts';
 
@@ -101,25 +102,41 @@ export function checkSettings(story: Any, only?: { from: number; to: number }): 
   return inPoints(() => readSettings(story, only));
 }
 
-function readSettings(story: Any, only?: { from: number; to: number }): Check {
+function readSettings(story: Any, only?: { from: number; to: number }, storyChecks = true): Check {
   const doc = story.parent;
   const paras = story.paragraphs;
   const issues: SettingIssue[] = [];
   const alignments = asArray(paras.everyItem().justification).map(String);
-  // The language most letters carry decides the language-dependent settings, not the first letter's.
-  const runs = readLanguageRuns(story);
   const starts = asArray(paras.everyItem().index).map(Number);
   const text = Array.from(String(story.contents));
   const first = only ? Math.max(0, only.from) : 0;
   const last = only ? Math.min(paras.length - 1, only.to) : paras.length - 1;
+  // The language most letters carry decides the language-dependent settings, not the first letter's. A preview or
+  // re-set reads the language runs of its own paragraphs only (2026-12-04: the whole story's took 0.7 s of a Preview
+  // in a 1,000-paragraph story).
+  const runs = only ? readLanguageRuns(story, paras.itemByRange(first, Math.max(first, last)).texts.item(0)) : readLanguageRuns(story);
+  // Many paragraphs: each setting for all of them in one read (ADR-060; one read per paragraph and setting took about
+  // 6 s in the panel on a 1,248-paragraph story). A few (a preview, a re-set): paragraph by paragraph.
+  const all = last - first + 1 > 20 ? new Map<string, unknown[]>() : undefined;
+  if (all) {
+    for (const s of REQUIRED_SETTINGS) {
+      try {
+        all.set(s.attribute, asArray(paras.everyItem()[s.attribute]));
+      } catch {
+        /* attribute missing in this version */
+      }
+    }
+  }
   for (let p = first; p <= last; p++) {
     // Centred paragraphs are left alone (ADR-026).
     if (keepsAlignment(alignments[p]!)) continue;
-    const para = paras.item(p);
+    const para = all ? undefined : paras.item(p);
     const current: Record<string, SettingValue> = {};
     for (const s of REQUIRED_SETTINGS) {
       try {
-        current[s.attribute] = enumName(settingValue(para[s.attribute]), s.attribute);
+        const raw = all ? all.get(s.attribute)?.[p] : para[s.attribute];
+        if (all && !all.has(s.attribute)) continue;
+        current[s.attribute] = enumName(settingValue(raw), s.attribute);
       } catch {
         /* attribute missing in this version */
       }
@@ -127,6 +144,9 @@ function readSettings(story: Any, only?: { from: number; to: number }): Check {
     const { language } = paragraphLanguages(runs, text.slice(starts[p]!, starts[p + 1] ?? text.length), starts[p]!);
     issues.push(...checkParagraph(p, current, language));
   }
+  // The story-level checks look at every frame and make InDesign compose the whole story (overflows): only for the
+  // messages that show them, not for fixing settings (2026-12-04).
+  if (!storyChecks) return { paragraphIssues: issues, storyIssues: [] };
   const frames = asArray(story.textContainers);
   const layer = doc.layers.itemByName(CONTROL_LAYER);
   const storyIssues = checkStory({
@@ -208,15 +228,29 @@ function readCurrentState(story: Any, edited?: { from: number; to: number }): { 
  * (2026-11-26: a preview on five paragraphs made a whole justified story left-aligned); Apply to whole story all.
  */
 function fixSettingsInPlace(story: Any, state: StoryState, only?: { from: number; to: number }, teeth = false): void {
-  const { paragraphIssues } = checkSettings(story, only);
+  localNames();
+  const { paragraphIssues } = inPoints(() => readSettings(story, only, false));
   const paras = story.paragraphs;
+  // Auto leading becomes the fixed value InDesign used: size × auto leading, per paragraph (read once for all).
+  let sizes: number[] | undefined;
+  let autos: number[] | undefined;
+  const byAttribute = new Map<string, [number, unknown][]>();
   for (const issue of paragraphIssues) {
     const key = String(issue.paragraph);
     const orig = (state.originals[key] ??= {});
     if (!(issue.attribute in orig)) orig[issue.attribute] = issue.current;
-    const para = paras.item(issue.paragraph);
-    para[issue.attribute] = issue.fix === FIXED_FROM_AUTO ? (Number(para.pointSize) * Number(para.autoLeading)) / 100 : setValue(issue.attribute, issue.fix);
+    let value: unknown;
+    if (issue.fix === FIXED_FROM_AUTO) {
+      sizes ??= asArray(paras.everyItem().pointSize).map(Number);
+      autos ??= asArray(paras.everyItem().autoLeading).map(Number);
+      value = (sizes[issue.paragraph]! * autos[issue.paragraph]!) / 100;
+    } else value = setValue(issue.attribute, issue.fix);
+    const list = byAttribute.get(issue.attribute) ?? [];
+    list.push([issue.paragraph, value]);
+    byAttribute.set(issue.attribute, list);
   }
+  // One write per run of consecutive paragraphs with the same value (ADR-060).
+  for (const [attribute, entries] of byAttribute) writeParagraphRuns(paras, attribute, entries);
   if (story.storyPreferences.opticalMarginAlignment) {
     state.storyOriginals.opticalMarginAlignment ??= true;
     story.storyPreferences.opticalMarginAlignment = false;
@@ -794,23 +828,17 @@ export function removeFlatter(story: Any): { teethRemoved: number; settingsResto
     let settingsRestored = 0;
     if (state) {
       const paras = story.paragraphs;
+      // One write per run of consecutive paragraphs with the same original value (ADR-060).
+      const byAttribute = new Map<string, [number, unknown][]>();
       for (const [p, attrs] of Object.entries(state.originals)) {
-        const para = paras.item(Number(p));
-        if (!para.isValid) continue;
-        // One setting InDesign does not take back must not stop the others (2026-11-26).
         for (const [a, v] of Object.entries(attrs)) {
-          try {
-            para[a] = setValue(a, v);
-            settingsRestored++;
-          } catch {
-            /* left as Flatter set it */
-          }
+          const list = byAttribute.get(a) ?? [];
+          list.push([Number(p), setValue(a, v)]);
+          byAttribute.set(a, list);
         }
       }
-      for (const [p, t] of Object.entries(state.tracking ?? {})) {
-        const para = paras.item(Number(p));
-        if (para.isValid) para.texts.item(0).tracking = t;
-      }
+      for (const [attribute, entries] of byAttribute) settingsRestored += writeParagraphRuns(paras, attribute, entries);
+      resetTrackingTo(story, state.tracking);
       resetScaleTo(story, state.scale);
       if (state.storyOriginals.opticalMarginAlignment) story.storyPreferences.opticalMarginAlignment = true;
       for (const f of asArray(story.textContainers)) if (state.storyOriginals.ignoreWrap?.[String(f.id)]) f.textFramePreferences.ignoreWrap = true;
@@ -1239,17 +1267,55 @@ function unfreezeInPlace(story: Any, given?: StoryState): number {
 
 /** Each recorded paragraph's tracking back to its base (whole paragraphs, one write each). */
 function resetTrackingTo(story: Any, base: Record<string, number> | undefined): void {
-  for (const [p, t] of Object.entries(base ?? {})) {
-    const para = story.paragraphs.item(Number(p));
-    if (para.isValid) para.texts.item(0).tracking = t;
-  }
+  writeTextRuns(story, base, 'tracking');
 }
 
-/** Each recorded paragraph's horizontal scale back to its base (whole paragraphs, one write each). */
+/** Each recorded paragraph's horizontal scale back to its base (whole paragraphs, one write per run). */
 function resetScaleTo(story: Any, base: Record<string, number> | undefined): void {
-  for (const [p, v] of Object.entries(base ?? {})) {
-    const para = story.paragraphs.item(Number(p));
-    if (para.isValid) para.texts.item(0).horizontalScale = v;
+  writeTextRuns(story, base, 'horizontalScale');
+}
+
+/**
+ * Set a paragraph attribute run by run (ADR-060): consecutive paragraphs with the same value in one write. A run
+ * InDesign refuses is written paragraph by paragraph, and one paragraph refusing does not stop the others
+ * (2026-11-26). Returns how many paragraph values were written.
+ */
+function writeParagraphRuns(paras: Any, attribute: string, entries: readonly [number, unknown][]): number {
+  const n = Number(paras.length);
+  let written = 0;
+  for (const [a, b0, v] of valueRuns(entries)) {
+    if (a >= n) continue;
+    const b = Math.min(b0, n - 1);
+    try {
+      (a === b ? paras.item(a) : paras.itemByRange(a, b))[attribute] = v;
+      written += b - a + 1;
+    } catch {
+      for (let p = a; p <= b; p++) {
+        try {
+          paras.item(p)[attribute] = v;
+          written++;
+        } catch {
+          /* left as it is */
+        }
+      }
+    }
+  }
+  return written;
+}
+
+/** Set a character attribute on whole recorded paragraphs, run by run of equal values, as character ranges (ADR-060). */
+function writeTextRuns(story: Any, base: Record<string, number> | undefined, attribute: string): void {
+  const entries = Object.entries(base ?? {}).map(([p, v]) => [Number(p), v] as const);
+  if (!entries.length) return;
+  const starts = asArray(story.paragraphs.everyItem().index).map(Number);
+  const length = Number(story.length);
+  for (const [a, b0, v] of valueRuns(entries)) {
+    if (a >= starts.length) continue;
+    const b = Math.min(b0, starts.length - 1);
+    const from = starts[a]!;
+    const to = (b + 1 < starts.length ? starts[b + 1]! : length) - 1;
+    if (to < from) continue;
+    story.characters.itemByRange(from, to)[attribute] = v;
   }
 }
 

@@ -17,8 +17,12 @@ export interface BakeChunks {
   tracking: TrackingWrite[][];
 }
 
-/** Items per chunk: one chunk is a few hundred milliseconds of writing (ExtendScript, 2026-11-26). */
-export const CHUNK_SIZE = { breaks: 200, tracking: 600 } as const;
+/**
+ * Items per chunk: one chunk is a few hundred milliseconds of writing (ExtendScript, 2026-11-26). Smaller since
+ * ADR-060: in a 1,248-paragraph story threaded through 171 frames a chunk of 200 breaks took up to 2.7 s (InDesign
+ * recomposes the rest of the story), so the panel could not react meanwhile.
+ */
+export const CHUNK_SIZE = { breaks: 80, tracking: 300 } as const;
 
 /** Characters a break inserts: "\n", or "-\n" with a hyphen. */
 export const breakLength = (b: BreakWrite): number => (b[1] ? 2 : 1);
