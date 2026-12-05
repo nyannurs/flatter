@@ -4,8 +4,9 @@
  */
 import { FlatterUserError } from './errors.ts';
 import { bakeChunks, insertedLength, type BreakWrite, type TrackingWrite } from './bake-chunks.ts';
+import { typedMarks } from './typed-marks.ts';
 import { DEFAULT_MAX_ROUNDS, FlatterSession, type ApplyResult, type ApplySettings } from './apply.ts';
-import { asArray, CONTROL_LAYER, controlLayer, DomPort, indesign, localNames, readLanguageRuns, removeBands, TOOTH_LABEL, type Any, type SetLine } from './dom-port.ts';
+import { asArray, CONTROL_LAYER, controlLayer, DomPort, indesign, localNames, readLanguageRuns, removeBands, TOOTH_LABEL, type Any } from './dom-port.ts';
 import { paragraphLanguages, rememberLocale } from './languages.ts';
 import { valueRuns } from './runs.ts';
 import { ownedScope, pairEdited, alignPrints, paragraphAt, paragraphPrint, remapByParagraph } from './paragraph-match.ts';
@@ -388,6 +389,7 @@ export function openSession(story: Any, settings: ApplySettings = {}, opts: { fi
     const tPrep = Date.now();
     try {
       session.prepare(settings);
+      port.saveProbes();
     } finally {
       port.dispose();
     }
@@ -522,6 +524,8 @@ function unbakeScope(story: Any, scope: { from: number; to: number }, state: Sto
   if (!cond.isValid) return 0;
   const last = Math.min(scope.to, Number(story.paragraphs.length) - 1);
   if (last < scope.from) return 0;
+  // Marked characters the designer typed keep their place (ADR-063).
+  releaseTyped(story, cond, scope.from, last);
   return removeByCondition(story.paragraphs.itemByRange(scope.from, last).texts.item(0), cond);
 }
 
@@ -626,6 +630,7 @@ function previewBody(story: Any, settings: ApplySettings, scope: { from: number;
   const tPrep = Date.now();
   try {
     session.prepare(settings);
+    port.saveProbes();
   } finally {
     port.dispose();
     // The control layer only held the scratch frame: no helper objects stay in the document (ADR-044; audit 2026-12-03).
@@ -665,7 +670,7 @@ export function resetEdited(story: Any, settings: ApplySettings | undefined, edi
     // Where the cursor is, counted in the paragraph's text without Flatter's characters.
     let at: { paragraph: number; offset: number } | undefined;
     const cond = story.parent.conditions.itemByName(FROZEN_CONDITION);
-    if (cond.isValid) releaseTyped(story, edited.from, edited.to, cond);
+    if (cond.isValid) releaseTyped(story, cond, edited.from, edited.to);
     if (cursor !== undefined) {
       const starts = asArray(story.paragraphs.everyItem().index).map(Number);
       const paragraph = paragraphAt(starts, cursor);
@@ -1122,6 +1127,7 @@ export function startWholeStory(story: Any, settings: ApplySettings = {}): Whole
       try {
         // Every paragraph is measured and probed: only the read-back of the lines is left.
         session!.finishPrepare();
+        port!.saveProbes();
       } finally {
         port!.dispose();
       }
@@ -1245,6 +1251,8 @@ function unfreezeInPlace(story: Any, given?: StoryState): number {
   const cond = story.parent.conditions.itemByName(FROZEN_CONDITION);
   let removed = 0;
   // Text copied out of a Flatter story carries its breaks and hyphens but no record: Remove takes them out too.
+  // Marked characters the designer typed keep their place: only Flatter's own go (ADR-063).
+  if (cond.isValid) releaseTyped(story, cond);
   if (cond.isValid && !state) removed = removeByCondition(story, cond);
   if (cond.isValid && (state?.frozen || state?.baked)) {
     // Tracking back to each paragraph's base first: removing characters from text split into thousands of tracking
@@ -1405,58 +1413,83 @@ function removeByCondition(text: Any, cond: Any): number {
 }
 
 /**
- * Text typed right after one of Flatter's fixed breaks takes its condition (i60-condition-inherit, 2026-12-03), and the
- * next re-set would remove a typed hyphen or Shift+Return as Flatter's own. Before a re-set, the edited paragraphs'
- * characters that carry the condition but are not Flatter's lose it: every one but a break or a hyphen, a hyphen after
- * another marked character, a break after a marked break.
+ * Text typed right after one of Flatter's fixed breaks takes its condition (i60-condition-inherit, 2026-12-03): a typed
+ * hyphen or Shift+Return there would be removed as Flatter's own. Before Flatter removes its characters by condition
+ * (a re-set, Preview, Unfreeze, Remove, Apply to whole story again), the marked characters the designer typed lose the
+ * mark (`typedMarks`). Paragraphs `from`..`to`, or the whole story without them (ADR-063). Marks are found in one
+ * ExtendScript call: from the panel, a whole story's thousands of found characters took seconds to read one by one.
  */
-function releaseTyped(story: Any, from: number, to: number, cond: Any): number {
-  const release: [number, number][] = [];
-  const last = Math.min(to, Number(story.paragraphs.length) - 1);
-  for (let p = Math.max(0, from); p <= last; p++) {
-    const para = story.paragraphs.item(p);
-    if (!para.isValid) continue;
-    try {
-      for (const t of asArray(withGrep(cond, () => para.findGrep(), '[^\\n-]+'))) {
-        const a = Number(t.index);
-        release.push([a, a + Number(t.characters.length) - 1]);
-      }
-    } catch {
-      /* no such characters */
-    }
-    const at = conditionedIn(para, cond);
-    if (!at.length) continue;
-    const first = Math.max(0, at[0]! - 1);
-    const text = Array.from(String(story.characters.itemByRange(first, at[at.length - 1]!).contents));
-    const charAt = (k: number) => text[k - first] ?? '';
-    // Every marked character, typed letters included (as found, before any is released).
-    const flagged = new Set(at);
-    for (const [a, b] of release) for (let k = a; k <= b; k++) flagged.add(k);
-    let prev: number | undefined;
-    let prevOwnHyphen = false;
-    for (const k of at) {
-      // Flatter's hyphen follows an unmarked character; so does its break, or it follows its own hyphen (letters typed
-      // between the two took the mark). Anything else marked was typed after one of its breaks and took the mark there.
-      let between = prev !== undefined;
-      for (let j = (prev ?? k) + 1; between && j < k; j++) between = flagged.has(j);
-      const mine: boolean = !flagged.has(k - 1) || (charAt(k) === '\n' && prevOwnHyphen && between);
-      if (!mine) release.push([k, k]);
-      prevOwnHyphen = mine && charAt(k) === '-';
-      prev = k;
-    }
-  }
-  if (!release.length) return 0;
-  // UXP refuses an empty list of conditions; ExtendScript takes it (2026-12-03).
+function releaseTyped(story: Any, cond: Any, from?: number, to?: number): number {
   const id = indesign();
-  id.app.insertLabel(RELEASE_LABEL, JSON.stringify({ doc: Number(story.parent.id), story: Number(story.id), ranges: release, name: FROZEN_CONDITION }));
+  const app = id.app;
+  app.insertLabel(MARKS_LABEL, JSON.stringify({ doc: Number(story.parent.id), story: Number(story.id), name: String(cond.name), ...(from !== undefined && to !== undefined ? { from, to } : {}) }));
+  let found = '';
   try {
-    return Number(id.app.doScript(RELEASE_SCRIPT, id.ScriptLanguage.JAVASCRIPT, [], id.UndoModes.AUTO_UNDO, 'Flatter')) || 0;
+    found = String(app.doScript(MARKS_SCRIPT, id.ScriptLanguage.JAVASCRIPT));
   } catch {
     return 0;
   } finally {
-    id.app.insertLabel(RELEASE_LABEL, '');
+    app.insertLabel(MARKS_LABEL, '');
+  }
+  if (!found || found.startsWith('!')) return 0;
+  const [typedPart = '', markPart = ''] = found.split('|');
+  const typed = typedPart ? typedPart.split(';').map((r) => r.split(',').map(Number) as [number, number]) : [];
+  const marks = markPart ? markPart.split(';').map((m) => ({ at: Number(m.slice(1)), ch: m[0] === 'h' ? '-' : '\n' })) : [];
+  if (!typed.length && !marks.length) return 0;
+  const starts = asArray(story.paragraphs.everyItem().index).map(Number);
+  const release = typedMarks(marks, typed, starts);
+  if (!release.length) return 0;
+  // UXP refuses an empty list of conditions; ExtendScript takes it (2026-12-03).
+  app.insertLabel(RELEASE_LABEL, JSON.stringify({ doc: Number(story.parent.id), story: Number(story.id), ranges: release, name: FROZEN_CONDITION }));
+  try {
+    return Number(app.doScript(RELEASE_SCRIPT, id.ScriptLanguage.JAVASCRIPT, [], id.UndoModes.AUTO_UNDO, 'Flatter')) || 0;
+  } catch {
+    return 0;
+  } finally {
+    app.insertLabel(RELEASE_LABEL, '');
   }
 }
+
+const MARKS_LABEL = 'flatter-marks-job';
+/**
+ * The story's (or paragraphs from..to's) characters carrying the condition: "typed ranges|marks", typed ranges as
+ * "first,last;…" (marked characters other than breaks and hyphens), marks as "n<index>" for a break, "h<index>" for a
+ * hyphen. Find/Change options pinned and restored as in withGrep. findGrep on a range of characters finds only the first
+ * (2026-12-02), so a scope is searched paragraph by paragraph. Never throws: "!" and the error on failure.
+ */
+const MARKS_SCRIPT = [
+  `var job = eval('(' + app.extractLabel('${MARKS_LABEL}') + ')');`,
+  'var out = "!";',
+  'var opts = app.findChangeGrepOptions, saved = {};',
+  "var pin = ['includeLockedStoriesForFind', 'includeLockedLayersForFind', 'includeHiddenLayers', 'includeMasterPages', 'includeFootnotes'];",
+  'try {',
+  '  var doc = app.documents.itemByID(job.doc);',
+  '  var story = doc.stories.itemByID(job.story);',
+  '  var cond = doc.conditions.itemByName(job.name);',
+  '  for (var i = 0; i < pin.length; i++) { try { saved[pin[i]] = opts[pin[i]]; opts[pin[i]] = true; } catch (e) {} }',
+  '  var targets = [];',
+  '  if (job.from === undefined) targets.push(story);',
+  '  else { var last = Math.min(job.to, story.paragraphs.length - 1); for (var p = Math.max(0, job.from); p <= last; p++) targets.push(story.paragraphs.item(p)); }',
+  '  var typed = [], marks = [];',
+  '  for (var t = 0; t < targets.length; t++) {',
+  '    app.findGrepPreferences = NothingEnum.NOTHING;',
+  '    app.findGrepPreferences.appliedConditions = [cond];',
+  "    app.findGrepPreferences.findWhat = '[^\\\\n-]+';",
+  '    var a = targets[t].findGrep();',
+  '    for (var k = 0; k < a.length; k++) typed.push(a[k].index + "," + (a[k].index + a[k].characters.length - 1));',
+  "    app.findGrepPreferences.findWhat = '[\\\\n-]';",
+  '    var b = targets[t].findGrep();',
+  '    for (var m = 0; m < b.length; m++) marks.push((b[m].contents === "-" ? "h" : "n") + b[m].index);',
+  '  }',
+  '  out = typed.join(";") + "|" + marks.join(";");',
+  '} catch (e) {',
+  '  out = "!" + e;',
+  '} finally {',
+  '  app.findGrepPreferences = NothingEnum.NOTHING;',
+  '  for (var key in saved) { try { opts[key] = saved[key]; } catch (e) {} }',
+  '}',
+  'out;',
+].join('\n');
 
 const RELEASE_LABEL = 'flatter-release-job';
 /** Takes the condition named in the job off each character of the ranges, keeping any other condition. */

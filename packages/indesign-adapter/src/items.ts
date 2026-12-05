@@ -114,14 +114,14 @@ export function itemsFromMeasured(chars: readonly string[], advances: readonly n
       if (extra && extra.cost > 0) items[pendingGlue.index] = { ...(items[pendingGlue.index] as Item & { type: 'glue' }), breakCost: extra.cost, breakReason: extra.reason };
     }
     pendingGlue = undefined;
-    pushWord(k, e, word);
+    pushWord(k, e);
     words.push({ start: k, end: e });
     prevWord = word;
     k = e;
   }
   return { items, charRange, unsupported };
 
-  function pushWord(start: number, end: number, word: string): void {
+  function pushWord(start: number, end: number): void {
     const local = chars.slice(start, end);
     // Cut positions (relative to the word) with their penalty.
     const cuts = new Map<number, Item>();

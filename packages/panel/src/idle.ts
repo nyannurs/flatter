@@ -12,7 +12,7 @@
  * restart leaves its old task behind, whose listener belongs to a script context that is gone: a new start removes
  * tasks of its own name, never a task Flatter did not make.
  */
-type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+type Any = any;
 declare const require: (m: string) => Any;
 
 export interface IdleLoop {

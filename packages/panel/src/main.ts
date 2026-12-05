@@ -44,7 +44,6 @@ const diag = new DiagnosticLog();
 import { checkDue, isNewer, LATEST_RELEASE_API, RELEASES_PAGE, tagFrom, type UpdateCache } from './update.ts';
 import { startDevChannel } from './dev.ts';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
 declare const require: (m: string) => Any;
 declare const FLATTER_DEV: boolean;

@@ -13,9 +13,7 @@ import type { ParagraphData, Port, ReadLine, TrackingSpan } from './port.ts';
 import { textArea } from './geometry.ts';
 import { indesignNames, keepsAlignment, ragOnLeft } from './settings.ts';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Any = any;
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 declare const require: (m: string) => any;
 export const indesign = (): Any => require('indesign');
 
@@ -824,9 +822,20 @@ export class DomPort implements Port {
     if (missing.length) {
       const frame = this.scratchFrame(para, language);
       for (const w of missing) cache[w] = w.includes('-') ? this.probeCompound(frame, w) : this.probeWord(frame, w);
-      this.doc.insertLabel(PROBE_LABEL, JSON.stringify(this.probeCache));
+      // Written into the document once the paragraphs are prepared (saveProbes), not after every paragraph: the whole,
+      // growing cache was rewritten about once per paragraph of a long story (audit 2026-12-05).
+      this.probesChanged = true;
     }
     return new Map(words.map((w) => [w, Object.hasOwn(cache, w) ? cache[w]! : []]));
+  }
+
+  private probesChanged = false;
+
+  /** Keep new probe results in the document (its label), for later sessions. Call after preparing, inside the undo step. */
+  saveProbes(): void {
+    if (!this.probesChanged) return;
+    this.doc.insertLabel(PROBE_LABEL, JSON.stringify(this.probeCache));
+    this.probesChanged = false;
   }
 
   readLines(): ReadLine[] {

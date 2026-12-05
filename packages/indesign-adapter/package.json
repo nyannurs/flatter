@@ -2,7 +2,7 @@
   "name": "@flatter/indesign-adapter",
   "version": "0.1.0",
   "private": true,
-  "description": "InDesign side of Flatter: measure, probe hyphenation, steer with wrap teeth, read back, re-plan. Pure logic is tested in Node; DOM code runs in UXP.",
+  "description": "InDesign side of Flatter: measure, probe hyphenation, plan, write the line breaks and spacing, read back. Pure logic is tested in Node; DOM code runs in UXP.",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"

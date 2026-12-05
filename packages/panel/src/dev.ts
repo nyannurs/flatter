@@ -16,7 +16,6 @@ import { runBench, type BenchConfig } from './bench.ts';
 import { idleLoop } from './idle.ts';
 import { soak } from './soak.ts';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
 declare const require: (m: string) => Any;
 

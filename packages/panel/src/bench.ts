@@ -6,7 +6,6 @@
  */
 import { inPoints, liveUpdate, liveVerify, openSession, removeFlatter } from '@flatter/indesign-adapter';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
 declare const require: (m: string) => Any;
 

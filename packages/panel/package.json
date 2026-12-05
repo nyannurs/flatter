@@ -6,7 +6,6 @@
   "type": "module",
   "dependencies": {
     "@flatter/core": "0.1.0",
-    "@flatter/hyphenation": "0.1.0",
     "@flatter/indesign-adapter": "0.1.0"
   },
   "license": "PolyForm-Shield-1.0.0"

@@ -6,7 +6,7 @@
  */
 import type { DevHooks } from './dev.ts';
 
-type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+type Any = any;
 declare const require: (m: string) => Any;
 
 export const SOAK_DE = [
