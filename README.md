@@ -1,6 +1,6 @@
 # Flatter
 
-<img src="docs/images/panel.png" alt="The Flatter panel in InDesign" width="260" align="right">
+<img src=".github/panel.png" alt="The Flatter panel in InDesign" width="260" align="right">
 
 **Beautiful ragged text in InDesign.**
 
@@ -88,6 +88,9 @@ Flatter found something unusual in your InDesign. Press **Copy details** and [se
 **Some paragraphs are not changed.**
 Centred paragraphs, like headings, are left alone on purpose.
 
+**Apply to whole story is very slow while I work in another app.**
+macOS slows InDesign down when it is in the background (App Nap). Keep InDesign in front while Flatter works, or switch App Nap off for InDesign once: open the **Terminal** app, paste `defaults write com.adobe.InDesign NSAppSleepDisabled -bool YES`, press Return, then quit and reopen InDesign. (To switch it back on: `defaults delete com.adobe.InDesign NSAppSleepDisabled`.)
+
 **A paragraph is not set exactly.**
 Tabs and right indent tabs are not supported yet. Flatter lists the paragraph under Problems; its rag may be off.
 
@@ -123,7 +126,6 @@ npm install
 npm test                # unit, property and snapshot tests
 npm run typecheck       # every package and the InDesign test scripts
 npm run playground      # browser playground with the same solver
-npm run test:indesign   # integration tests in a running InDesign (throwaway documents)
 npm run panel           # dev build "Flatter (dev)", runs beside the installed release
 npm run package         # release build → dist/Flatter-<version>.ccx and dist/Flatter.ccx
 ```
@@ -135,8 +137,7 @@ npm run package         # release build → dist/Flatter-<version>.ccx and dist/
 | `packages/indesign-adapter` | plan, steer, read back; InDesign DOM |
 | `packages/panel` | the UXP panel (watcher for live editing runs as an InDesign idle task) |
 | `packages/simulator` | SVG simulator and playground |
-| `tools/indesign` | scripts and tests that run inside InDesign |
 
-More: [plan](docs/plan.md), [progress log](docs/progress.md), [decisions](docs/decisions.md), [InDesign findings](docs/spike-results.md), [audit](docs/audit-2026-12.md), working notes in `CLAUDE.md`. Licence: [PolyForm Shield 1.0.0](LICENSE.md); third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Licence: [PolyForm Shield 1.0.0](LICENSE.md); third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 </details>

@@ -1,7 +1,7 @@
 // Bundles the panel.
 //   node packages/panel/build.mjs --dev [--watch]   → dist/dev-panel/ as "Flatter (dev)" (own plugin id, so it runs
 //                                                   beside an installed release); load it with tools/indesign/uxp-load.mjs
-//   node packages/panel/build.mjs --out <file>       → release bundle (tools/package-panel.mjs stages it outside plugin/)
+//   node packages/panel/build.mjs --out <file>       → release bundle (packages/panel/package.mjs stages it outside plugin/)
 import { context } from 'esbuild';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
