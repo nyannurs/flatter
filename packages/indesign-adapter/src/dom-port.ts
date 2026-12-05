@@ -136,6 +136,40 @@ const BAKE_SCRIPT = [
   "'done ' + n;",
 ].join('\n');
 
+/** App label that passes the frames to read to FRAME_LINES_SCRIPT. */
+const FRAME_LINES_LABEL = 'flatter-frame-lines-job';
+
+/**
+ * ExtendScript: the lines of a story's frames in one call (ADR-061), for reading a whole story back (Apply to whole
+ * story): from the panel, four calls per frame took seconds on a story threaded through 171 frames. One row per frame:
+ * "first|line;line…" with each line "contents,x,baseline" (contents URI-encoded), "" for a frame without lines, "!" when
+ * a line is not plain text (the panel then reads that frame itself).
+ */
+const FRAME_LINES_SCRIPT = [
+  `var job = eval('(' + app.extractLabel('${FRAME_LINES_LABEL}') + ')');`,
+  'var story = app.documents.itemByID(job.doc).stories.itemByID(job.story);',
+  'var unit = app.scriptPreferences.measurementUnit;',
+  'app.scriptPreferences.measurementUnit = MeasurementUnits.POINTS;',
+  'var out = [];',
+  'try {',
+  '  var cs = story.textContainers;',
+  '  for (var k = job.from; k <= job.to && k < cs.length; k++) {',
+  '    var lines = cs[k].lines;',
+  '    var n = lines.length;',
+  "    if (!n) { out.push(''); continue; }",
+  '    var c = lines.everyItem().contents, x = lines.everyItem().horizontalOffset, b = lines.everyItem().baseline;',
+  // One line: everyItem() answers with a value, not a list.
+  '    if (!(c instanceof Array)) { c = [c]; x = [x]; b = [b]; }',
+  '    var rows = [], plain = true;',
+  "    for (var i = 0; i < n; i++) { if (typeof c[i] !== 'string') { plain = false; break; } rows.push(encodeURIComponent(c[i]) + ',' + x[i] + ',' + b[i]); }",
+  "    out.push(plain ? lines.item(0).characters.item(0).index + '|' + rows.join(';') : '!');",
+  '  }',
+  '} finally {',
+  '  app.scriptPreferences.measurementUnit = unit;',
+  '}',
+  "out.join('\\n');",
+].join('\n');
+
 /** App label that passes a paragraph range to LINES_SCRIPT. */
 const LINES_LABEL = 'flatter-lines-job';
 
@@ -828,6 +862,31 @@ export class DomPort implements Port {
       if (fb !== undefined) toC = Math.min(containers.length - 1, fb + 2);
     }
     const dataOf = new Map((this.paragraphsCache ?? []).map((p) => [p.index, p]));
+    // A whole story: every frame's lines in one script call (ADR-061).
+    const fromScript = new Map<number, { first: number; contents: string[][]; xs: number[]; baselines: number[] }>();
+    if (!this.only && containers.length > 3) {
+      const app = this.id.app;
+      app.insertLabel(FRAME_LINES_LABEL, JSON.stringify({ doc: Number(this.doc.id), story: Number(story.id), from: fromC, to: toC }));
+      let result = '';
+      try {
+        result = String(app.doScript(FRAME_LINES_SCRIPT, this.id.ScriptLanguage.JAVASCRIPT));
+      } catch {
+        result = '';
+      } finally {
+        app.insertLabel(FRAME_LINES_LABEL, '');
+      }
+      result.split('\n').forEach((row, k) => {
+        if (!row || row === '!') return;
+        const bar = row.indexOf('|');
+        const lines = row.slice(bar + 1).split(';').map((l) => l.split(','));
+        fromScript.set(fromC + k, {
+          first: Number(row.slice(0, bar)),
+          contents: lines.map((l) => Array.from(decodeURIComponent(l[0] ?? ''))),
+          xs: lines.map((l) => Number(l[1])),
+          baselines: lines.map((l) => Number(l[2])),
+        });
+      });
+    }
     const out: ReadLine[] = [];
     const lineInPara = new Map<number, number>();
     let first = -1;
@@ -837,13 +896,14 @@ export class DomPort implements Port {
     containers.forEach((container: Any, ci: number) => {
       if (ci < fromC || ci > toC) return;
       // Lines are read per frame: overset lines have no baseline, and reading them throws.
-      const lines = container.lines;
-      const n = lines.length;
+      const pre = fromScript.get(ci);
+      const lines = pre ? undefined : container.lines;
+      const n = pre ? pre.contents.length : Number(lines.length);
       if (!n) return;
-      const contents = asArray(lines.everyItem().contents).map((c: Any) => Array.from(String(c)));
-      const xs = asArray(lines.everyItem().horizontalOffset).map(Number);
-      const baselines = asArray(lines.everyItem().baseline).map(Number);
-      if (first < 0) first = Number(lines.item(0).characters.item(0).index);
+      const contents = pre ? pre.contents : asArray(lines.everyItem().contents).map((c: Any) => Array.from(String(c)));
+      const xs = pre ? pre.xs : asArray(lines.everyItem().horizontalOffset).map(Number);
+      const baselines = pre ? pre.baselines : asArray(lines.everyItem().baseline).map(Number);
+      if (first < 0) first = pre ? pre.first : Number(lines.item(0).characters.item(0).index);
       const frame = frames[ci]!;
       for (let i = 0; i < n; i++) {
         const len = contents[i]!.length;
@@ -1108,7 +1168,21 @@ export class DomPort implements Port {
   bakeWrites(paragraphs: readonly { index: number; spans: readonly TrackingSpan[]; scale?: readonly TrackingSpan[]; breaks: readonly { at: number; hyphen: boolean }[] }[]): { tracking: TrackingWrite[]; breaks: BreakWrite[] } {
     if (!this.paraStarts.length) this.paragraphs();
     this.beginWrites();
-    for (const p of paragraphs) this.setTracking(p.index, p.spans);
+    // Many paragraphs (Apply to whole story): the story's tracking ranges in two reads, instead of about six reads per
+    // paragraph (ADR-061; 7,000 calls on a 1,248-paragraph story, seconds from the panel).
+    if (paragraphs.length > 20) {
+      try {
+        const r = this.story.textStyleRanges.everyItem();
+        this.storyRanges = { index: asArray(r.index).map(Number), tracking: asArray(r.tracking).map(Number), length: Number(this.story.length) };
+      } catch {
+        this.storyRanges = undefined;
+      }
+    }
+    try {
+      for (const p of paragraphs) this.setTracking(p.index, p.spans);
+    } finally {
+      this.storyRanges = undefined;
+    }
     for (const p of paragraphs) if (p.scale) this.setScale(p.index, p.scale);
     const tracking = [...this.batch!.tracking];
     this.batch = undefined;
@@ -1329,15 +1403,21 @@ export class DomPort implements Port {
     let t0 = Date.now();
     const para = this.story.paragraphs.item(paragraph);
     const key = String(paragraph);
-    if (!(key in this.baseTracking)) this.baseTracking[key] = baseTrackingOf(para);
+    const snap = this.storyRanges && this.paraStarts[paragraph] !== undefined ? this.storyRanges : undefined;
+    const start = this.paraStarts[paragraph] ?? 0;
+    const n = snap ? (this.paraStarts[paragraph + 1] ?? snap.length) - start : Number(para.characters.length);
+    if (!(key in this.baseTracking)) this.baseTracking[key] = snap ? this.baseFromRanges(snap, start, n, para) : baseTrackingOf(para);
     const base = this.baseTracking[key]!;
-    const n = Number(para.characters.length);
     const want = new Float64Array(n);
     for (const s of spans) want.fill(s.units, Math.max(0, s.from), Math.min(n, s.to));
     // What Flatter wrote last time, unless the paragraph changed since (Undo, edits): its count of style
     // ranges is a cheap check. Reading every range each tick slowed later writes (2026-10-17).
-    const cached = this.written.get(paragraph);
-    const from = cached && cached.want.length === n && Number(para.textStyleRanges.length) === cached.ranges ? cached.want : this.currentTracking(para, n, base);
+    const cached = snap ? undefined : this.written.get(paragraph);
+    const from = snap
+      ? this.trackingFromRanges(snap, start, n, base)
+      : cached && cached.want.length === n && Number(para.textStyleRanges.length) === cached.ranges
+        ? cached.want
+        : this.currentTracking(para, n, base);
     st.readMs += Date.now() - t0;
     t0 = Date.now();
     // Story-relative characters when the paragraph's start is known: InDesign resolves "paragraph p, character k"
@@ -1389,6 +1469,40 @@ export class DomPort implements Port {
       this.trackedNow.delete(paragraph);
       this.written.delete(paragraph);
     }
+  }
+
+  /** The story's tracking ranges, read once for a write of many paragraphs (ADR-061). */
+  private storyRanges: { index: number[]; tracking: number[]; length: number } | undefined;
+
+  /** The first story range that covers character `at`. */
+  private rangeAt(snap: { index: number[] }, at: number): number {
+    let lo = 0;
+    let hi = snap.index.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (snap.index[mid]! <= at) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  }
+
+  /** A paragraph's base tracking from the story's ranges: its letters' common value, else its style's (as baseTrackingOf). */
+  private baseFromRanges(snap: { index: number[]; tracking: number[] }, start: number, n: number, para: Any): number {
+    const values: number[] = [];
+    for (let r = this.rangeAt(snap, start); r < snap.index.length && snap.index[r]! < start + n; r++) values.push(snap.tracking[r]!);
+    if (values.length && values.every((v) => v === values[0])) return values[0] || 0;
+    return Number(para.appliedParagraphStyle?.tracking) || 0;
+  }
+
+  /** A paragraph's tracking per character, as an offset from base, from the story's ranges (as currentTracking). */
+  private trackingFromRanges(snap: { index: number[]; tracking: number[] }, start: number, n: number, base: number): Float64Array {
+    const out = new Float64Array(n);
+    for (let r = this.rangeAt(snap, start); r < snap.index.length && snap.index[r]! < start + n; r++) {
+      const a = Math.max(0, snap.index[r]! - start);
+      const e = r + 1 < snap.index.length ? snap.index[r + 1]! - start : n;
+      out.fill((snap.tracking[r] ?? base) - base, a, Math.min(n, e));
+    }
+    return out;
   }
 
   /** Tracking per character as last written, with the paragraph's style-range count after writing. */

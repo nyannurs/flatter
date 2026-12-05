@@ -342,17 +342,23 @@ function unfreeze(): void {
   if (!story || state.busy || !isFrozen(story)) return;
   // Like Remove: a slider tick still waiting would set the rag again right after (audit 2026-12-04).
   stopLive();
-  try {
-    stopWatching();
-    const n = unfreezeFlatter(story);
-    updateUnfreezeButton(story);
-    state.live = undefined;
-    state.failed = undefined;
-    $('report').innerHTML = '';
-    setStatus(`Unfrozen: ${n} fixed characters removed.`, 'ok', 'Press Preview to adjust the rag, then Apply to whole story.');
-  } catch (e) {
-    fail(e);
-  }
+  state.busy = true;
+  setStatus('Unfreezing…', '', 'Long stories take a few seconds.');
+  later(() => {
+    try {
+      stopWatching();
+      const n = unfreezeFlatter(story);
+      updateUnfreezeButton(story);
+      state.live = undefined;
+      state.failed = undefined;
+      $('report').innerHTML = '';
+      setStatus(`Unfrozen: ${n} fixed characters removed.`, 'ok', 'Press Preview to adjust the rag, then Apply to whole story.');
+    } catch (e) {
+      fail(e);
+    } finally {
+      idle();
+    }
+  });
 }
 
 /**
@@ -1071,18 +1077,25 @@ function remove(): void {
   if (state.busy) return;
   // A slider tick or verify still waiting would set the rag again right after it was removed.
   stopLive();
-  try {
-    stopWatching();
-    const r = removeFlatter(story);
-    forgetSession();
-    updateUnfreezeButton(story);
-    const lost = r.paragraphsNotFound ? ` ${r.paragraphsNotFound} could not be matched (paragraph deleted or its start rewritten) and stay as they are.` : '';
-    setStatus('Rag removed', r.paragraphsNotFound ? 'bad' : '', `${r.settingsRestored} settings restored.${lost}`);
-    $('report').innerHTML = '';
-    showTarget(story);
-  } catch (e) {
-    fail(e);
-  }
+  // The status first, the work a moment later: on a long story Remove takes seconds (ADR-061), which looked like a hang.
+  state.busy = true;
+  setStatus('Removing the rag…', '', 'Long stories take a few seconds.');
+  later(() => {
+    try {
+      stopWatching();
+      const r = removeFlatter(story);
+      forgetSession();
+      updateUnfreezeButton(story);
+      const lost = r.paragraphsNotFound ? ` ${r.paragraphsNotFound} could not be matched (paragraph deleted or its start rewritten) and stay as they are.` : '';
+      setStatus('Rag removed', r.paragraphsNotFound ? 'bad' : '', `${r.settingsRestored} settings restored.${lost}`);
+      $('report').innerHTML = '';
+      showTarget(story);
+    } catch (e) {
+      fail(e);
+    } finally {
+      idle();
+    }
+  });
 }
 
 /** Slider or option changed. Debounced; the first tick of a drag opens the undo step. */

@@ -814,17 +814,26 @@ function removeTeeth(doc: Any, story: Any): number {
 }
 
 /** Remove Flatter from a story: teeth, label, and every setting it changed. One undo step. */
-export function removeFlatter(story: Any): { teethRemoved: number; settingsRestored: number; paragraphsNotFound: number; nothing?: boolean } {
+export function removeFlatter(story: Any): { teethRemoved: number; settingsRestored: number; paragraphsNotFound: number; nothing?: boolean; timings?: Record<string, number> } {
   // Nothing of Flatter's here: no undo step, no label written, the document stays unchanged (audit 2026-12-04).
   if (!readState(story) && !frozenCharactersIn(story)) return { teethRemoved: 0, settingsRestored: 0, paragraphsNotFound: 0, nothing: true };
   return undoable('Flatter: Remove', () => {
     const doc = story.parent;
+    const timings: Record<string, number> = {};
+    let t = Date.now();
+    const lap = (name: string) => {
+      timings[name] = Date.now() - t;
+      t = Date.now();
+    };
     // Paragraphs found again first (before Unfreeze saves the mapped record), then the fixed line breaks go.
     const current = readCurrentState(story);
     const state = current?.state;
+    lap('findParagraphs');
     unfreezeInPlace(story, state);
+    lap('unfreeze');
     const teethRemoved = removeTeeth(doc, story);
     removeBands(doc, String(story.id));
+    lap('teeth');
     let settingsRestored = 0;
     if (state) {
       const paras = story.paragraphs;
@@ -838,13 +847,16 @@ export function removeFlatter(story: Any): { teethRemoved: number; settingsResto
         }
       }
       for (const [attribute, entries] of byAttribute) settingsRestored += writeParagraphRuns(paras, attribute, entries);
+      lap('settings');
       resetTrackingTo(story, state.tracking);
       resetScaleTo(story, state.scale);
+      lap('trackingAndScale');
       if (state.storyOriginals.opticalMarginAlignment) story.storyPreferences.opticalMarginAlignment = true;
       for (const f of asArray(story.textContainers)) if (state.storyOriginals.ignoreWrap?.[String(f.id)]) f.textFramePreferences.ignoreWrap = true;
     }
     story.insertLabel(STORY_LABEL, '');
-    return { teethRemoved, settingsRestored, paragraphsNotFound: current?.lost ?? 0 };
+    lap('rest');
+    return { teethRemoved, settingsRestored, paragraphsNotFound: current?.lost ?? 0, timings };
   }, story.parent);
 }
 
