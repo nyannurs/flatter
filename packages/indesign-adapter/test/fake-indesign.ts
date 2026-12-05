@@ -1,9 +1,9 @@
 /**
- * A tiny stand-in for InDesign's Single-line Composer, enough to test the apply
- * loop in Node: greedy line breaking, teeth limit a line's width by baseline,
- * InDesign's squeeze tolerance (spike S2), and a dictionary that may refuse points.
+ * A tiny stand-in for InDesign's Single-line Composer, enough to test planning in Node: greedy line breaking,
+ * InDesign's squeeze tolerance (spike S2), a dictionary that may refuse points, and the fixed line breaks and tracking
+ * Flatter writes into the text (bake, as Preview and Apply to whole story do).
  */
-import { paragraphLanguages, type BandSpec, type LanguageRun, type LineSlot, type ParagraphData, type Port, type ReadLine, type ToothSpec, type TrackingSpan } from '../src/index.ts';
+import { FlatterSession, paragraphLanguages, type ApplyResult, type ApplySettings, type LanguageRun, type LineSlot, type ParagraphData, type Port, type ReadLine, type TrackingSpan } from '../src/index.ts';
 
 export interface FakeOptions {
   measure: number;
@@ -32,25 +32,26 @@ export interface FakeOptions {
   hyphenateAcrossColumns?: boolean;
   /** Compounds whose typed hyphen InDesign will not break after (like "master-builder" with hyphenation on). */
   refusesAfterHyphen?: (compound: string, at: number) => boolean;
-  /** Justification per paragraph (default LEFT_ALIGN); RIGHT_ALIGN is ragged on the left, steered by teeth from the left. */
+  /** Justification per paragraph (default LEFT_ALIGN); RIGHT_ALIGN is ragged on the left. */
   alignments?: string[];
 }
 
-const advance = (c: string) => (c === ' ' ? 2.5 : /[il.,:;'’!]/.test(c) ? 2.5 : /[mwMW]/.test(c) ? 7.5 : 5);
 const HYPHEN = 3;
+// A hyphen is as wide as the hyphen width Flatter measures, so a written hyphen takes the room the plan gave it.
+const advance = (c: string) => (c === '-' ? HYPHEN : c === ' ' ? 2.5 : /[il.,:;'’!]/.test(c) ? 2.5 : /[mwMW]/.test(c) ? 7.5 : 5);
 
 export class FakeInDesign implements Port {
-  teeth: ToothSpec[] = [];
   compositions = 0;
   /** Tracking units per paragraph and character (1/1000 em). */
   tracking = new Map<number, number[]>();
-  private readonly texts: string[];
+  private texts: string[];
   private readonly o: Required<Omit<FakeOptions, 'spaceBefore' | 'frameFrom' | 'runs' | 'columnLines' | 'hideColumns' | 'hyphenateAcrossColumns' | 'alignments'>> & { alignments?: string[]; spaceBefore: number; frameFrom?: { line: number; measure: number }; runs?: (LanguageRun[] | undefined)[]; columnLines?: number; hideColumns?: boolean; hyphenateAcrossColumns?: boolean };
   /** Every probe call: the language asked for (undefined = the paragraph's) and the words. */
   probes: { language: string | undefined; words: string[] }[] = [];
 
   constructor(texts: string[], o: FakeOptions) {
-    this.texts = texts;
+    // A copy: bake writes breaks into it, and the caller's texts are reused by other tests.
+    this.texts = [...texts];
     this.o = { size: 10, leading: 13, language: 'German: 2006 Reform', probing: true, tolerance: 0.1, spaceBefore: 0, ...o };
   }
 
@@ -91,20 +92,28 @@ export class FakeInDesign implements Port {
     return out;
   }
 
-  bands: BandSpec[] = [];
-
-  setBands(bands: readonly BandSpec[]): void {
-    this.bands = [...bands];
+  /** A paragraph's text as it is now (with the breaks written by bake). */
+  text(paragraph: number): string {
+    return this.texts[paragraph]!;
   }
 
-  setTeeth(teeth: readonly ToothSpec[]): void {
-    this.teeth = [...teeth];
-  }
-
-  setTracking(paragraph: number, spans: readonly TrackingSpan[]): void {
-    const t = new Array([...this.texts[paragraph]!].length).fill(0);
-    for (const s of spans) for (let k = s.from; k < s.to; k++) t[k] = s.units;
-    this.tracking.set(paragraph, t);
+  /**
+   * What Preview and Apply to whole story write (FlatterSession.bakeList): each paragraph's tracking, then a forced line
+   * break (after a hyphen where the line ends inside a word) where every planned line ends.
+   */
+  bake(list: readonly { index: number; spans: readonly TrackingSpan[]; breaks: readonly { at: number; hyphen: boolean }[] }[]): void {
+    for (const p of list) {
+      const chars = [...this.texts[p.index]!];
+      const track = new Array<number>(chars.length).fill(0);
+      for (const s of p.spans) for (let k = s.from; k < s.to; k++) track[k] = s.units;
+      for (const b of [...p.breaks].sort((x, y) => y.at - x.at)) {
+        const inserted = b.hyphen ? ['-', '\n'] : ['\n'];
+        chars.splice(b.at, 0, ...inserted);
+        track.splice(b.at, 0, ...inserted.map(() => 0));
+      }
+      this.texts[p.index] = chars.join('');
+      this.tracking.set(p.index, track);
+    }
   }
 
   readLines(): ReadLine[] {
@@ -148,10 +157,7 @@ export class FakeInDesign implements Port {
           y = baseline;
           break;
         }
-        const tooth = this.teeth.find((t) => t.bounds[0] <= baseline && t.bounds[2] >= baseline - this.o.size && t.bounds[3] > x0 - 3 && t.bounds[1] < x0 + measure + 10);
-        // A tooth in the left half comes in from the left (right-aligned text): the line may use the room right of it.
-        const fromLeft = !!tooth && (tooth.bounds[1] + tooth.bounds[3]) / 2 < x0 + measure / 2;
-        const max = !tooth ? measure : fromLeft ? Math.min(x0 + measure - Math.max(x0, tooth.bounds[3]), measure) : Math.min(tooth.bounds[1] - slot.startX, measure);
+        const max = measure;
         const track = this.tracking.get(paragraph) ?? [];
         // The last line of a column: no line below it fits.
         const lastInColumn = bottom !== undefined && baseline + this.o.leading + 0.3 * this.o.size > bottom;
@@ -189,6 +195,10 @@ export class FakeInDesign implements Port {
         if (width <= limit) best = { end: k, hyphenated: false };
         else break;
         wordStart = k + 1;
+        // Spaces before a forced line break hang past the edge, as in InDesign: no width.
+        let j = k;
+        while (chars[j] === ' ') j++;
+        if (chars[j] === '\n' || chars[j] === '\u2028') continue;
       } else if (k > wordStart && chars[k - 1] === '-' && /\p{L}/u.test(c) && /\p{L}/u.test(chars[k - 2] ?? '')) {
         // After a typed hyphen in a compound, unless this compound refuses it.
         let a = wordStart;
@@ -209,4 +219,27 @@ export class FakeInDesign implements Port {
     if (width <= limit) return { end: chars.length, hyphenated: false };
     return best ?? { end: Math.max(start + 1, chars.length), hyphenated: false };
   }
+}
+
+/**
+ * Plan a fake story and write the plan into it, as Preview and Apply to whole story do: a paragraph is set as planned
+ * when the composer sets exactly the planned number of lines (each planned line ends at a written break).
+ */
+export function bakeOnFake(fake: FakeInDesign, settings: ApplySettings = {}): ApplyResult {
+  const session = new FlatterSession(fake);
+  session.prepare(settings);
+  session.plan(settings);
+  const planned = session.result();
+  fake.bake(session.bakeList());
+  const lines = fake.readLines();
+  const overset = fake.overset();
+  const paragraphs = planned.paragraphs.map((p) => {
+    const got = lines.filter((l) => l.paragraph === p.index).length;
+    const planned = p.plan.lines.length;
+    // Overset: the visible lines of the last paragraph shown are what can be compared.
+    const ok = got === planned || (overset && got < planned && p.index === lines[lines.length - 1]?.paragraph);
+    return { ...p, steered: ok, visibleLines: got, linesAsPlanned: ok ? got : 0 };
+  });
+  const linesPlanned = paragraphs.reduce((n, p) => n + p.visibleLines, 0);
+  return { ...planned, paragraphs, linesPlanned, linesAsPlanned: paragraphs.reduce((n, p) => n + p.linesAsPlanned, 0) };
 }

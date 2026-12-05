@@ -572,7 +572,6 @@ function renderResult(r: ApplyResult, ms?: number, act = true): void {
         : 'InDesign did not set this line (overset or hidden).';
       problems.unshift(reportItem(p.index, m.line, 'err', `${said} Later lines shift too. Press Preview again; if it stays, the line is too tight for its band.`));
     }
-    for (const w of p.refused) notes.push(`<sp-body size="XS">¶${p.index + 1}: InDesign refused the hyphenation ${escapeHtml(w)}; re-planned.</sp-body>`);
     for (const u of p.unsupported) problems.push(`<sp-body size="XS" class="bad">¶${p.index + 1}: contains a ${escapeHtml(u)}; Flatter cannot plan around it yet.</sp-body>`);
   }
   const allGood = inRhythm === band && r.linesAsPlanned === r.linesPlanned;
@@ -664,7 +663,7 @@ function diagnosis(r: ApplyResult): string {
     /* not available */
   }
   return [
-    `after ${state.lastAction || 'unknown'}, story ${state.live?.story.id ?? '?'}, units ${units}, rounds ${r.rounds}, tracked ${r.trackedLines}, word spaces ${r.spacedLines}, overset ${r.oversetLines}`,
+    `after ${state.lastAction || 'unknown'}, story ${state.live?.story.id ?? '?'}, units ${units}, tracked ${r.trackedLines}, word spaces ${r.spacedLines}, overset ${r.oversetLines}`,
     p && m
       ? `first difference ¶${p.index + 1} line ${m.line + 1}: planned ${end(m.planned.text)} (steer ${m.planned.steerWidth.toFixed(2)} pt), got ${m.got ? `${end(m.got.text)} (${m.got.width.toFixed(2)} pt)` : 'nothing'}`
       : 'no difference recorded',
@@ -848,7 +847,7 @@ function recompute(action: string): void {
 }
 
 /**
- * Preview: measure, probe, plan and steer the paragraphs of workingScope live (sliders move them in real time).
+ * Preview: measure, probe, plan and write the paragraphs of workingScope live (sliders move them in real time).
  * `fresh` takes the paragraphs from the current selection, as the Preview button does.
  */
 function apply(action = 'Preview', fresh = false): void {
@@ -1467,6 +1466,16 @@ function resetTyped(w: Watch, settle = true): void {
 }
 
 function onSelectionChanged(): void {
+  // InDesign calls this on every selection change: a story removed meanwhile must not end in an error dialog (audit
+  // 2026-12-05); the failure goes to Copy diagnostics instead.
+  try {
+    selectionChanged();
+  } catch (e) {
+    diag.add('error', `selection: ${String((e as Error)?.message ?? e)}`);
+  }
+}
+
+function selectionChanged(): void {
   // Flatter's own hidden measuring document opens and closes while it works.
   if (state.busy) return;
   const story = targetStory();

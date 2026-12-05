@@ -1,8 +1,8 @@
 import { createHyphenator } from '@flatter/hyphenation';
 import type { Item } from '@flatter/core';
 import { describe, expect, it } from 'vitest';
-import { applyToPort, FlatterSession, indesignNames, isNoLanguage, knownHyphenLanguage, languageOf, MIXED_LANGUAGES, NO_LANGUAGE, paragraphLanguages, rememberLocale, REQUIRED_SETTINGS, type LanguageRun } from '../src/index.ts';
-import { FakeInDesign } from './fake-indesign.ts';
+import { FlatterSession, indesignNames, isNoLanguage, knownHyphenLanguage, languageOf, MIXED_LANGUAGES, NO_LANGUAGE, paragraphLanguages, rememberLocale, REQUIRED_SETTINGS, type LanguageRun } from '../src/index.ts';
+import { bakeOnFake, FakeInDesign } from './fake-indesign.ts';
 
 const DE = 'German: 2006 Reform';
 const EN = 'English: USA';
@@ -69,7 +69,7 @@ describe('languages inside a paragraph', () => {
 
   it('hyphenates a word set in English by the English rules, probed in English', () => {
     const fake = new FakeInDesign([text], { measure: 200, accepts, runs: [runsFor(text, { photographers: EN })] });
-    const r = applyToPort(fake);
+    const r = bakeOnFake(fake);
     expect(fake.probes.find((p) => p.language === EN)?.words).toEqual(['photographers']);
     expect(pointsIn(itemsOf(fake), 'photographers')).toEqual(safe(en, 'photographers'));
     expect(safe(en, 'photographers')).not.toEqual(safe(de, 'photographers'));

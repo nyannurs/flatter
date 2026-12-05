@@ -1,9 +1,8 @@
 /**
- * The boundary between the apply loop and InDesign. The loop (apply.ts) only
- * talks to this interface: dom-port.ts implements it with the InDesign DOM, and
- * the tests implement it with a small greedy composer.
+ * The boundary between planning and InDesign. FlatterSession (apply.ts) only talks to this interface: dom-port.ts
+ * implements it with the InDesign DOM, and the tests implement it with a small greedy composer.
  */
-import type { BandSpec, LineSlot, ToothSpec } from './geometry.ts';
+import type { LineSlot } from './geometry.ts';
 import type { Narrow } from './flow.ts';
 import type { LanguageRun } from './languages.ts';
 
@@ -82,28 +81,8 @@ export interface Port {
   readLines(): ReadLine[];
   /** The story continues beyond its last frame. */
   overset(): boolean;
-  /** Replace this story's teeth with these. */
-  setTeeth(teeth: readonly ToothSpec[]): void;
-  /**
-   * Tracking rescue (ADR-010): set tracking on these character spans of a paragraph, relative to the
-   * paragraph's base tracking, and reset every other character of the paragraph to the base.
-   */
-  setTracking(paragraph: number, spans: readonly TrackingSpan[]): void;
-  /**
-   * Optional: glyph scaling (2026-12-02). Set the horizontal scale of these spans to the paragraph's base scale changed
-   * by `units` percent, and every other character back to the base.
-   */
-  setScale?(paragraph: number, spans: readonly TrackingSpan[]): void;
-  /** Optional: a steering pass begins; the port may collect its writes and carry them out together in endWrites. */
-  beginWrites?(): void;
-  /** Optional: the steering pass's teeth and tracking are all given; carry out what was collected. */
-  endWrites?(): void;
-  /** Optional: the paragraph's lines came back wrong, so its tracking is read and written again next time. */
-  forgetTracking?(paragraph: number): void;
   /** Optional: a column's [left, right] at a baseline after text wrap of other objects (for predicted slots). */
   narrow?: Narrow;
-  /** Show the Flatterzone and band behind the text (an empty list removes them). Optional. */
-  setBands?(bands: readonly BandSpec[]): void;
 }
 
 export interface TrackingSpan {

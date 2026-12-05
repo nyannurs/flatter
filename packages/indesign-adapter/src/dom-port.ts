@@ -6,7 +6,7 @@
  */
 import { FlatterUserError } from './errors.ts';
 import type { BreakWrite, TrackingWrite } from './bake-chunks.ts';
-import type { BandSpec, LineSlot, ToothSpec } from './geometry.ts';
+import type { LineSlot } from './geometry.ts';
 import { paragraphLanguages, rememberLocale, type LanguageRun } from './languages.ts';
 import { paragraphAt } from './paragraph-match.ts';
 import type { ParagraphData, Port, ReadLine, TrackingSpan } from './port.ts';
@@ -70,35 +70,6 @@ export function noneSwatch(doc: Any): Any {
 export const CONTROL_LAYER = 'Flatter (Steuerung)';
 export const TOOTH_LABEL = 'flatter-tooth';
 export const PROBE_LABEL = 'flatter-probe';
-/**
- * Heavy steering writes run as a separate script that InDesign runs to completion (2026-11-18): a panel's DOM calls
- * are time-shared and measured 6–10 times slower (Adobe: plugins share time with InDesign; use app.doScript). Starting
- * the script and loading InDesign's DOM in it costs about 1.5 s, so only passes with at least this many writes go
- * there; fewer are written directly. The script's text must not contain "async" followed by a word (InDesign would run
- * it asynchronously and return at once).
- */
-const BATCH_MIN_WRITES = 600;
-const BATCH_SCRIPT = [
-  "const id = require('indesign');",
-  'const app = id.app;',
-  "const job = JSON.parse(require('uxp').script.args[0]);",
-  'const prefs = app.scriptPreferences;',
-  'const unit = prefs.measurementUnit;',
-  'prefs.measurementUnit = id.MeasurementUnits.POINTS;',
-  'try {',
-  '  const doc = app.documents.itemByID(job.doc);',
-  '  for (const m of job.moves) doc.rectangles.itemByID(m[0]).geometricBounds = [m[1], m[2], m[3], m[4]];',
-  '  const chars = doc.stories.itemByID(job.story).characters;',
-  '  for (const w of job.tracking) {',
-  '    const r = w[0] === w[1] ? chars.item(w[0]) : chars.itemByRange(w[0], w[1]);',
-  "    if (w[3] === 's') r.horizontalScale = w[2]; else r.tracking = w[2];",
-  '  }',
-  "  require('uxp').script.setResult('done ' + (job.moves.length + job.tracking.length));",
-  '} finally {',
-  '  prefs.measurementUnit = unit;',
-  '}',
-].join('\n');
-
 /**
  * Set whole story, one chunk of writes (2026-11-26, ADR-036): forced line breaks (with a hyphen where a planned line
  * ends inside a word), tagged with the condition Freeze uses so Unfreeze and Remove take them out again, or tracking
@@ -398,6 +369,31 @@ export function setHiddenDocumentFolder(dir: string | undefined, existing: reado
   hiddenFiles.dir = dir ? dir.replace(/[\\/]+$/, '') : undefined;
   hiddenFiles.made = new Set(existing);
 }
+/**
+ * Run with InDesign's dialogs suppressed (missing fonts or links in a hidden document of Flatter's own must not stop
+ * the designer with a dialog; audit 2026-12-05), and restore the designer's setting.
+ */
+function withoutDialogs<T>(fn: () => T): T {
+  const id = indesign();
+  const prefs = id.app.scriptPreferences;
+  let before: Any;
+  try {
+    before = prefs.userInteractionLevel;
+    prefs.userInteractionLevel = id.UserInteractionLevels.NEVER_INTERACT;
+  } catch {
+    before = undefined;
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      if (before !== undefined) prefs.userInteractionLevel = before;
+    } catch {
+      /* read-only in this InDesign */
+    }
+  }
+}
+
 /** Ids of hidden documents open from their file right now: a second open of the same file would return the same one. */
 const hiddenOpen = new Set<number>();
 
@@ -409,7 +405,7 @@ export function openHiddenDocument(name: 'measuring' | 'self-check'): Any {
   const file = hiddenFiles.dir ? `${hiddenFiles.dir}${sep}${fileName}` : undefined;
   if (file && hiddenFiles.made.has(fileName)) {
     try {
-      const doc = id.app.open(file, false);
+      const doc = withoutDialogs(() => id.app.open(file, false));
       if (doc?.isValid && !hiddenOpen.has(Number(doc.id)) && !closedBenches.has(Number(doc.id)) && Number(doc.layoutWindows.length) === 0) {
         hiddenOpen.add(Number(doc.id));
         return doc;
@@ -500,21 +496,7 @@ export function clearMeasureCache(): void {
   measureCache.clear();
 }
 
-/** Find or create the control layer, keep it on top, never printing, never suppressing wrap. */
-export function controlLayer(doc: Any): Any {
-  const id = indesign();
-  let layer = doc.layers.itemByName(CONTROL_LAYER);
-  if (!layer.isValid) {
-    const active = doc.activeLayer;
-    layer = doc.layers.add({ name: CONTROL_LAYER });
-    doc.activeLayer = active;
-  }
-  layer.properties = { printable: false, suppressTextWrapWhenLayerHidden: false, locked: false };
-  if (layer.index !== 0) layer.move(id.LocationOptions.AT_BEGINNING);
-  return layer;
-}
-
-/** Layer for the band view: just below the control layer, never printed, locked against stray clicks. */
+/** Layer of the band view older versions drew; Remove still clears it from their documents. */
 export const BAND_LAYER = 'Flatter (Ansicht)';
 export const BAND_LABEL = 'flatter-band';
 /** Band colours, as in the playground: blue for the long band, orange for the short band. */
@@ -523,25 +505,6 @@ const BAND_COLORS = {
   short: { name: 'Flatter Band kurz', rgb: [234, 88, 12] },
   zone: { name: 'Flatter Zone', rgb: [13, 148, 136] },
 } as const;
-const BAND_OPACITY = 22;
-
-/** The band layer, created on demand, placed second from the top (under the control layer). */
-export function bandLayer(doc: Any): Any {
-  const id = indesign();
-  let layer = doc.layers.itemByName(BAND_LAYER);
-  if (!layer.isValid) {
-    const active = doc.activeLayer;
-    layer = doc.layers.add({ name: BAND_LAYER });
-    doc.activeLayer = active;
-  }
-  layer.properties = { printable: false, locked: false };
-  const control = doc.layers.itemByName(CONTROL_LAYER);
-  if (control.isValid) {
-    if (Number(layer.index) !== 1) layer.move(id.LocationOptions.AFTER, control);
-  } else if (Number(layer.index) !== 0) layer.move(id.LocationOptions.AT_BEGINNING);
-  return layer;
-}
-
 /** Remove a story's bands; the layer and colours go when no bands are left in the document. */
 export function removeBands(doc: Any, storyKey: string): number {
   const layer = doc.layers.itemByName(BAND_LAYER);
@@ -581,20 +544,12 @@ export class DomPort implements Port {
 
   readonly doc: Any;
   readonly story: Any;
-  /** The control layer, or how to make it: only the teeth (old live steering) need it. */
-  private layerSource: Any | (() => Any);
-  get layer(): Any {
-    if (typeof this.layerSource === 'function') this.layerSource = this.layerSource();
-    return this.layerSource;
-  }
-
   /** Work on these paragraphs only (a preview on a selection); the others are left as they are. */
   only: { from: number; to: number } | undefined;
 
-  constructor(doc: Any, story: Any, layer: Any | (() => Any)) {
+  constructor(doc: Any, story: Any) {
     this.doc = doc;
     this.story = story;
-    this.layerSource = layer;
     // Only keep results of the current probe version: before version 2 probing returned nothing in a
     // story Fix Settings had touched (Hyphenate Last Word), and those empty results were cached.
     const stored = parseJson<Record<string, Record<string, number[]>>>(doc.extractLabel(PROBE_LABEL)) ?? {};
@@ -1038,135 +993,11 @@ export class DomPort implements Port {
     return [left, right];
   }
 
-  /** Teeth of this story with the bounds last written; filled on first use (one label scan). */
-  private teethCache: { rect: Any; bounds: number[]; page: number; label: string; textOnRight: boolean }[] | undefined;
+  /** Tracking writes collected by bakeWrites (setTracking adds to it instead of writing), or undefined. */
+  private batch: { tracking: TrackingWrite[] } | undefined;
 
-  /** Counters for performance diagnosis (spike S4). */
-  teethStats = { created: 0, moved: 0, parked: 0, relabelled: 0 };
-
-  /** Forget the teeth and strips remembered (Cmd+Z may have taken some back); the next write finds them again. */
-  forgetObjects(): void {
-    this.teethCache = undefined;
-    this.bandCache = undefined;
-    this.batch = undefined;
-  }
-
-  setTeeth(teeth: readonly ToothSpec[]): void {
-    const id = this.id;
-    if (!this.teethCache) {
-      this.teethCache = this.existingTeeth().map((rect: Any) => ({ rect, bounds: rect.geometricBounds.map(Number), page: Number(rect.parentPage?.documentOffset ?? -1), label: '', textOnRight: String(rect.textWrapPreferences.textWrapSide) === 'RIGHT_SIDE' }));
-    }
-    const cache = this.teethCache;
-    // Teeth are reused per page, in order: matching them by list position made a tooth jump pages
-    // whenever the line count on an earlier page changed, and a tooth cannot move between pages, so it
-    // was deleted and created again (2026-10-17).
-    const pools = new Map<number, typeof cache>();
-    for (const c of cache) {
-      const pool = pools.get(c.page) ?? [];
-      pool.push(c);
-      pools.set(c.page, pool);
-    }
-    const next = new Map<number, number>();
-    const used = new Set<(typeof cache)[number]>();
-    let none: Any;
-    for (const t of teeth) {
-      const label = `${t.paragraph}:${t.line}`;
-      const pool = pools.get(t.page) ?? [];
-      pools.set(t.page, pool);
-      const k = next.get(t.page) ?? 0;
-      next.set(t.page, k + 1);
-      const have = pool[k];
-      if (have) {
-        // Only write what changed: each DOM call costs about a millisecond (spike S4).
-        if (have.bounds.some((v, j) => Math.abs(v - t.bounds[j]!) > 1e-4)) {
-          this.moveRect(have.rect, t.bounds);
-          have.bounds = [...t.bounds];
-          this.teethStats.moved++;
-        }
-        // A tooth reused for a line on the other side (right-aligned text, ADR-037): the text goes on its other side.
-        if (have.textOnRight !== !!t.textOnRight) {
-          have.rect.textWrapPreferences.textWrapSide = t.textOnRight ? id.TextWrapSideOptions.RIGHT_SIDE : id.TextWrapSideOptions.LEFT_SIDE;
-          have.textOnRight = !!t.textOnRight;
-        }
-        have.label = label;
-        used.add(have);
-        continue;
-      }
-      none ??= noneSwatch(this.doc);
-      const rect = this.doc.pages.item(t.page).rectangles.add({ geometricBounds: t.bounds, strokeWeight: 0, strokeColor: none, fillColor: none, itemLayer: this.layer, nonprinting: true });
-      // The text goes on the tooth's left side (a line ending at it), or its right side for right-aligned text.
-      rect.textWrapPreferences.properties = { textWrapMode: id.TextWrapModes.BOUNDING_BOX_TEXT_WRAP, textWrapSide: t.textOnRight ? id.TextWrapSideOptions.RIGHT_SIDE : id.TextWrapSideOptions.LEFT_SIDE, textWrapOffset: [0, 0, 0, 0] };
-      rect.insertLabel(TOOTH_LABEL, this.storyKey());
-      const entry = { rect, bounds: [...t.bounds], page: t.page, label, textOnRight: !!t.textOnRight };
-      pool.push(entry);
-      cache.push(entry);
-      used.add(entry);
-      this.teethStats.created++;
-    }
-    // Park surplus teeth on the pasteboard instead of deleting them: creating a tooth costs far more
-    // than moving one, and the line count changes often while a slider moves (spike S4).
-    cache.forEach((c, i) => {
-      if (used.has(c)) return;
-      const parked = this.parkingBounds(c.page, i);
-      if (c.bounds.some((v, j) => Math.abs(v - parked[j]!) > 1e-4)) {
-        this.moveRect(c.rect, parked);
-        c.bounds = parked;
-        this.teethStats.parked++;
-      }
-      c.label = 'parked';
-    });
-  }
-
-  /** Writes collected during a steering pass (beginWrites … endWrites), or undefined when writing directly. */
-  private batch: { moves: [Any, number[]][]; tracking: TrackingWrite[]; recount: Set<number> } | undefined;
-  batchRuns = 0;
-  batchMs = 0;
-  /** Batches the script did not carry out (written directly instead). */
-  batchFallbacks = 0;
-
-  beginWrites(): void {
-    this.batch = { moves: [], tracking: [], recount: new Set() };
-  }
-
-  private moveRect(rect: Any, bounds: readonly number[]): void {
-    if (this.batch) this.batch.moves.push([rect, [...bounds]]);
-    else rect.geometricBounds = bounds;
-  }
-
-  /** Carry out the collected writes: as one script InDesign runs to completion when there are many, else directly. */
-  endWrites(): void {
-    const b = this.batch;
-    this.batch = undefined;
-    if (!b) return;
-    const count = b.moves.length + b.tracking.length;
-    let done = false;
-    if (count >= BATCH_MIN_WRITES) {
-      const t0 = Date.now();
-      try {
-        const job = JSON.stringify({ doc: Number(this.doc.id), story: Number(this.story.id), moves: b.moves.map(([r, bd]) => [Number(r.id), ...bd]), tracking: b.tracking });
-        const result = String(this.id.app.doScript(BATCH_SCRIPT, this.id.ScriptLanguage.UXPSCRIPT, [job], this.id.UndoModes.AUTO_UNDO, 'Flatter'));
-        done = result === `done ${count}`;
-      } catch {
-        done = false;
-      }
-      this.batchRuns++;
-      this.batchMs += Date.now() - t0;
-    }
-    if (!done && count >= BATCH_MIN_WRITES) this.batchFallbacks++;
-    if (!done) {
-      // Directly (few writes, or the script did not run). Writing twice is harmless: the values are absolute.
-      for (const [rect, bounds] of b.moves) rect.geometricBounds = bounds;
-      const chars = this.story.characters;
-      for (const [f, t, v, prop] of b.tracking) {
-        const r = f === t ? chars.item(f) : chars.itemByRange(f, t);
-        if (prop === 's') r.horizontalScale = v;
-        else r.tracking = v;
-      }
-    }
-    for (const p of b.recount) {
-      const w = this.written.get(p);
-      if (w) w.ranges = Number(this.story.paragraphs.item(p).textStyleRanges.length);
-    }
+  private beginWrites(): void {
+    this.batch = { tracking: [] };
   }
 
   /**
@@ -1241,80 +1072,6 @@ export class DomPort implements Port {
     if (result !== `done ${count}`) throw new Error(`Set whole story: InDesign did not finish writing (${result.slice(0, 120)})`);
   }
 
-  private bandCache: { rect: Any; bounds: number[]; page: number; kind: BandSpec['kind'] }[] | undefined;
-
-  /**
-   * Show the Flatterzone and band as tinted strips behind the text (on their own layer, no text wrap,
-   * partly transparent). Strips are reused and moved; an empty list removes this story's strips.
-   */
-  setBands(bands: readonly BandSpec[]): void {
-    if (!bands.length) {
-      if (this.bandCache?.length || this.bandCache === undefined) removeBands(this.doc, this.storyKey());
-      this.bandCache = [];
-      return;
-    }
-    const id = this.id;
-    const layer = bandLayer(this.doc);
-    if (!this.bandCache) {
-      this.bandCache = asArray(layer.pageItems.everyItem().getElements())
-        .filter((it: Any) => it.extractLabel(BAND_LABEL) === this.storyKey())
-        .map((rect: Any) => ({ rect, bounds: rect.geometricBounds.map(Number), page: Number(rect.parentPage?.documentOffset ?? -1), kind: String(rect.extractLabel('flatter-band-kind')) as BandSpec['kind'] }));
-    }
-    const cache = this.bandCache;
-    const colors: Record<string, Any> = {};
-    const colorOf = (k: BandSpec['kind']) => (colors[k] ??= this.bandColor(k));
-    const none = noneSwatch(this.doc);
-    bands.forEach((b, i) => {
-      const have = cache[i];
-      if (have && have.page === b.page && have.kind === b.kind) {
-        if (have.bounds.some((v, k) => Math.abs(v - b.bounds[k]!) > 1e-3)) {
-          have.rect.geometricBounds = b.bounds;
-          have.bounds = [...b.bounds];
-        }
-        return;
-      }
-      if (have) have.rect.remove();
-      const rect = this.doc.pages.item(b.page).rectangles.add({ geometricBounds: b.bounds, itemLayer: layer, fillColor: colorOf(b.kind), strokeColor: none, strokeWeight: 0, nonprinting: true });
-      rect.textWrapPreferences.textWrapMode = id.TextWrapModes.NONE;
-      rect.transparencySettings.blendingSettings.properties = { opacity: BAND_OPACITY, blendMode: id.BlendMode.MULTIPLY };
-      rect.insertLabel(BAND_LABEL, this.storyKey());
-      rect.insertLabel('flatter-band-kind', b.kind);
-      cache[i] = { rect, bounds: [...b.bounds], page: b.page, kind: b.kind };
-    });
-    for (const c of cache.splice(bands.length)) c.rect.remove();
-    layer.locked = true;
-  }
-
-  private bandColor(kind: BandSpec['kind']): Any {
-    const c = BAND_COLORS[kind];
-    const sw = this.doc.colors.itemByName(c.name);
-    if (sw.isValid) return sw;
-    return this.doc.colors.add({ name: c.name, model: this.id.ColorModel.PROCESS, space: this.id.ColorSpace.RGB, colorValue: [...c.rgb] });
-  }
-
-  /** Remove parked teeth (end of a session). */
-  dropParkedTeeth(): void {
-    if (!this.teethCache) return;
-    this.teethCache = this.teethCache.filter((c) => {
-      if (c.label !== 'parked') return true;
-      c.rect.remove();
-      return false;
-    });
-  }
-
-  private pageBounds = new Map<number, number[]>();
-
-  private parkingBounds(page: number, i: number): number[] {
-    let b = this.pageBounds.get(page);
-    if (!b) {
-      b = this.doc.pages.item(Math.max(0, page)).bounds.map(Number) as number[];
-      this.pageBounds.set(page, b);
-    }
-    const x = b[3]! + 3000;
-    const y = b[0]! + i * 0.5;
-    return [y, x, y + 0.1, x + 1];
-  }
-
   /** Base tracking per paragraph, recorded the first time Flatter touches its tracking. */
   baseTracking: Record<string, number> = {};
   /** Paragraphs Flatter has tracked in this session. */
@@ -1322,12 +1079,6 @@ export class DomPort implements Port {
   /** The spans last written per paragraph (see setTracking). */
   private lastSpans = new Map<number, string>();
 
-  /** Read and write this paragraph's tracking again next time (its lines did not come back as planned). */
-  forgetTracking(paragraph: number): void {
-    this.lastSpans.delete(paragraph);
-    this.written.delete(paragraph);
-    this.lastScale.delete(paragraph);
-  }
 
   /** Base horizontal scale per paragraph (percent), recorded the first time Flatter scales its glyphs. */
   baseScale: Record<string, number> = {};
@@ -1472,7 +1223,6 @@ export class DomPort implements Port {
       this.trackedNow.add(paragraph);
       // Collected writes are not in the text yet: count the style ranges once they are (endWrites).
       this.written.set(paragraph, { want, ranges: batch ? -1 : Number(para.textStyleRanges.length) });
-      if (batch) batch.recount.add(paragraph);
       st.countMs += Date.now() - t0;
     } else {
       this.trackedNow.delete(paragraph);
@@ -1644,15 +1394,6 @@ export class DomPort implements Port {
     this.benchText = bench.pages.item(0).textFrames.add({ geometricBounds: [0, 0, 15000, 9000], contents: 'x' });
     this.benchText.textFramePreferences.insetSpacing = [0, 0, 0, 0];
     return this.benchText;
-  }
-
-  existingTeeth(): Any[] {
-    const all = this.layer.pageItems;
-    if (!Number(all.length)) return [];
-    const items = asArray(all.everyItem().getElements());
-    const labels = asArray(all.everyItem().extractLabel(TOOTH_LABEL)).map(String);
-    const key = this.storyKey();
-    return items.filter((_: Any, i: number) => labels[i] === key);
   }
 
   // --- helpers -------------------------------------------------------------

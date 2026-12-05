@@ -3,8 +3,8 @@
  * German paragraph in a hidden document that is closed afterwards. The panel runs it once after every
  * InDesign or Flatter update and shows the compatibility alarm when a check fails.
  */
-import { compatibilityAlarms } from './apply.ts';
-import { applyFlatter, freezeFlatter, inPoints, isFrozen, removeFlatter, setWholeStory, unfreezeFlatter } from './dom.ts';
+import { compatibilityAlarms, type ApplyResult } from './apply.ts';
+import { inPoints, isFrozen, openPreview, removeFlatter, setWholeStory, unfreezeFlatter } from './dom.ts';
 import { asArray, closeHiddenDocument, indesign, localNames, openHiddenDocument, type Any } from './dom-port.ts';
 
 export interface SelfCheck {
@@ -20,7 +20,7 @@ export interface SelfCheckResult {
   ms: number;
 }
 
-/** German text with many long words, typed hyphens and numbers: exercises measuring, probing and steering. */
+/** German text with many long words, typed hyphens and numbers: exercises measuring, probing and setting lines. */
 export const SELF_CHECK_TEXT = [
   'Ein guter Flattersatz entsteht nicht von selbst. Wer Texte linksbündig setzt, überlässt den rechten Rand scheinbar dem Zufall, doch gerade dieser Rand bestimmt, ob eine Seite ruhig oder unruhig wirkt.',
   'In der Wachstube des alten Rathauses lagen die Druckerzeugnisse der vergangenen Woche auf einem Stapel: Flugblätter, Programmhefte und ein dünnes Verzeichnis der Ausstellungen im Staubecken der ehemaligen Mühle.',
@@ -63,11 +63,13 @@ export function selfCheck(): SelfCheckResult {
     const story = frame.parentStory;
     story.texts.item(0).properties = { appliedFont: 'Minion Pro\tRegular', pointSize: 10, leading: 13, appliedLanguage: localNames().german, tracking: 0 };
     const original = String(story.contents);
-    let plain: Any;
-    check('Lines set where Flatter steers them', () => {
-      plain = applyFlatter(story, { showBands: true });
+    let plain: ApplyResult | undefined;
+    const all = { from: 0, to: Number(story.paragraphs.length) - 1 };
+    check('Lines set as planned (Preview)', () => {
+      const p = openPreview(story, {}, all);
+      plain = p.report.result;
       if (plain.linesPlanned < 5) return `only ${plain.linesPlanned} lines`;
-      return plain.linesAsPlanned === plain.linesPlanned ? true : `${plain.linesAsPlanned} of ${plain.linesPlanned} lines as planned`;
+      return !p.report.missed && plain.linesAsPlanned === plain.linesPlanned ? true : `${plain.linesAsPlanned} of ${plain.linesPlanned} lines as planned`;
     });
     check('Hyphenation points from InDesign', () => {
       if (!plain) return 'no result';
@@ -76,8 +78,9 @@ export function selfCheck(): SelfCheckResult {
       return empty / checked < 0.5 ? true : `InDesign gave no points for ${empty} of ${checked} words`;
     });
     check('Exact line ends (tracking and word spaces)', () => {
-      const r = applyFlatter(story, { tracking: { enabled: true, mode: 'precise', max: 10 }, wordSpaceShare: 0.25 });
-      if (r.linesAsPlanned !== r.linesPlanned) return `${r.linesAsPlanned} of ${r.linesPlanned} lines as planned`;
+      const p = openPreview(story, { tracking: { enabled: true, mode: 'precise', max: 10 }, wordSpaceShare: 0.25 }, all);
+      const r = p.report.result;
+      if (p.report.missed || r.linesAsPlanned !== r.linesPlanned) return `${r.linesAsPlanned} of ${r.linesPlanned} lines as planned`;
       return r.trackedLines + r.spacedLines > 0 ? true : 'no line was tracked';
     });
     check('No compatibility alarms', () => {
@@ -85,15 +88,6 @@ export function selfCheck(): SelfCheckResult {
       if (!plain) return 'no result';
       const alarms = compatibilityAlarms(plain);
       return alarms.length ? alarms.join(' ') : true;
-    });
-    check('Freeze and Unfreeze', () => {
-      const before = asArray(story.lines.everyItem().contents).length;
-      const f = freezeFlatter(story);
-      const after = asArray(story.lines.everyItem().contents).length;
-      const removed = unfreezeFlatter(story);
-      if (after !== before) return `frozen story has ${after} lines instead of ${before}`;
-      if (removed !== f.breaks + f.hyphens) return `Unfreeze removed ${removed} of ${f.breaks + f.hyphens} characters`;
-      return true;
     });
     check('Set whole story (frozen in one go)', () => {
       // The script InDesign runs to completion: forced breaks with the Freeze condition at every planned line end, then

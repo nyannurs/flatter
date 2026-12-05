@@ -5,8 +5,8 @@
 import { FlatterUserError } from './errors.ts';
 import { bakeChunks, insertedLength, type BreakWrite, type TrackingWrite } from './bake-chunks.ts';
 import { typedMarks } from './typed-marks.ts';
-import { DEFAULT_MAX_ROUNDS, FlatterSession, type ApplyResult, type ApplySettings } from './apply.ts';
-import { asArray, CONTROL_LAYER, controlLayer, DomPort, indesign, localNames, readLanguageRuns, removeBands, TOOTH_LABEL, type Any } from './dom-port.ts';
+import { FlatterSession, type ApplyResult, type ApplySettings } from './apply.ts';
+import { asArray, CONTROL_LAYER, DomPort, indesign, localNames, readLanguageRuns, removeBands, TOOTH_LABEL, type Any } from './dom-port.ts';
 import { paragraphLanguages, rememberLocale } from './languages.ts';
 import { valueRuns } from './runs.ts';
 import { ownedScope, pairEdited, alignPrints, paragraphAt, paragraphPrint, remapByParagraph } from './paragraph-match.ts';
@@ -148,13 +148,8 @@ function readSettings(story: Any, only?: { from: number; to: number }, storyChec
   // The story-level checks look at every frame and make InDesign compose the whole story (overflows): only for the
   // messages that show them, not for fixing settings (2026-12-04).
   if (!storyChecks) return { paragraphIssues: issues, storyIssues: [] };
-  const frames = asArray(story.textContainers);
-  const layer = doc.layers.itemByName(CONTROL_LAYER);
   const storyIssues = checkStory({
     opticalMarginAlignment: !!story.storyPreferences.opticalMarginAlignment,
-    ignoresWrap: frames.some((f: Any) => !!f.textFramePreferences.ignoreWrap),
-    wrapOnlyBeneath: !!doc.textPreferences.zOrderTextWrap,
-    controlLayerNotOnTop: layer.isValid ? layer.index !== 0 : false,
     overset: !!story.overflows,
   });
   return { paragraphIssues: issues, storyIssues };
@@ -228,7 +223,7 @@ function readCurrentState(story: Any, edited?: { from: number; to: number }): { 
  * Fix the settings Flatter needs and record the originals for Remove. A preview fixes only its own paragraphs
  * (2026-11-26: a preview on five paragraphs made a whole justified story left-aligned); Apply to whole story all.
  */
-function fixSettingsInPlace(story: Any, state: StoryState, only?: { from: number; to: number }, teeth = false): void {
+function fixSettingsInPlace(story: Any, state: StoryState, only?: { from: number; to: number }): void {
   localNames();
   const { paragraphIssues } = inPoints(() => readSettings(story, only, false));
   const paras = story.paragraphs;
@@ -256,62 +251,8 @@ function fixSettingsInPlace(story: Any, state: StoryState, only?: { from: number
     state.storyOriginals.opticalMarginAlignment ??= true;
     story.storyPreferences.opticalMarginAlignment = false;
   }
-  // Only the old teeth steering needs text wrap on (the teeth are wrap objects). Preview and Apply to whole story leave
-  // "Ignore Text Wrap" as the designer set it; the measuring skips wrap objects on such frames' pages (audit 2026-12-04).
-  if (teeth) for (const f of asArray(story.textContainers)) {
-    if (f.textFramePreferences.ignoreWrap) {
-      (state.storyOriginals.ignoreWrap ??= {})[String(f.id)] = true;
-      f.textFramePreferences.ignoreWrap = false;
-    }
-  }
-}
-
-export interface ApplyReport extends ApplyResult {
-  ms: number;
-  probes: number;
-  /** Where the time went, in ms. */
-  timings: { fixSettings: number; prepare: number; plan: number; steerAndVerify: number };
-}
-
-/** A story Flatter is working on, kept alive by the panel between slider ticks. */
-export interface LiveSession {
-  story: Any;
-  port: DomPort;
-  session: FlatterSession;
-  state: StoryState;
-  /** The story's text and basic formatting when it was measured (see storySignature). */
-  signature: string;
-}
-
-/**
- * Text plus the formatting that changes widths, per paragraph. Tracking is left out on purpose: Flatter
- * writes it itself. A different signature means the measurements are out of date.
- */
-export function storySignature(story: Any): string {
-  try {
-    const paras = story.paragraphs.everyItem();
-    const parts = [
-      String(story.contents),
-      asArray(paras.pointSize).join(','),
-      asArray(paras.appliedFont).map((f: Any) => String(f?.name ?? f)).join(','),
-      asArray(paras.horizontalScale).join(','),
-      asArray(paras.kerningMethod).map(String).join(','),
-      asArray(paras.appliedLanguage).map((l: Any) => String(l?.name ?? l)).join(','),
-      asArray(paras.justification).map(String).join(','),
-    ];
-    return parts.join('\u0000');
-  } catch {
-    return '';
-  }
-}
-
-/**
- * The story was edited (text, size, font, language) since Flatter measured it. The panel then measures
- * again instead of planning with old widths, which set every line wrong (designer's report, 2026-10-27).
- */
-export function liveIsStale(live: LiveSession): boolean {
-  if (!live.story?.isValid) return true;
-  return storySignature(live.story) !== live.signature;
+  // "Ignore Text Wrap" stays as the designer set it; the measuring skips wrap objects on such frames' pages (audit
+  // 2026-12-04). Remove still restores it for stories set by older versions, which switched it off.
 }
 
 /** Steps in a document's undo history, or undefined when it cannot be read. */
@@ -360,77 +301,6 @@ function undoableMode<T>(name: string, mode: 'entire' | 'merge', fn: () => T, do
     throw error;
   }
   return result as T;
-}
-
-/**
- * Fix settings, measure and probe, plan, steer and verify: one undo step "Flatter: Apply".
- * Returns a live session the panel can keep adjusting.
- */
-export function openSession(story: Any, settings: ApplySettings = {}, opts: { fixSettings?: boolean; paragraphs?: { from: number; to: number } } = {}): { live: LiveSession; report: ApplyReport } {
-  const t0 = Date.now();
-  if (isFrozen(story)) throw new FlatterUserError('This story is frozen. Unfreeze it to change the rag.');
-  return undoableMode('Flatter: Preview', 'entire', () => {
-    const doc = story.parent;
-    const state: StoryState = readCurrentState(story)?.state ?? { version: 1, settings, originals: {}, storyOriginals: {}, appliedAt: '' };
-    state.settings = settings;
-    const tFix = Date.now();
-    if (opts.fixSettings !== false) fixSettingsInPlace(story, state, opts.paragraphs, true);
-    const fixMs = Date.now() - tFix;
-    const layer = controlLayer(doc);
-    const port = new DomPort(doc, story, layer);
-    // A preview on selected paragraphs: only those are planned and steered.
-    if (opts.paragraphs) port.only = opts.paragraphs;
-    // Measure without the tracking an earlier Apply added.
-    if (state.tracking) port.resetTracking(state.tracking);
-    if (state.scale) port.resetScale(state.scale);
-    // A story duplicated from a Flatter story carries its tracking but not its record.
-    if (settings.tracking?.enabled) port.resetLeftoverTracking();
-    const session = new FlatterSession(port);
-    const tPrep = Date.now();
-    try {
-      session.prepare(settings);
-      port.saveProbes();
-    } finally {
-      port.dispose();
-    }
-    const tPlan = Date.now();
-    session.plan(settings);
-    const tSteer = Date.now();
-    session.steer();
-    const result = session.verify(settings.maxRounds ?? DEFAULT_MAX_ROUNDS);
-    port.dropParkedTeeth();
-    saveState(story, state, port);
-    const timings = { fixSettings: fixMs, prepare: tPlan - tPrep, plan: tSteer - tPlan, steerAndVerify: Date.now() - tSteer };
-    return { live: { story, port, session, state, signature: storySignature(story) }, report: { ...result, ms: Date.now() - t0, probes: port.probes, timings } };
-  }, story.parent);
-}
-
-/**
- * A slider tick: re-plan with new settings and move the teeth, without reading back.
- * The first tick of a drag opens the undo step "Flatter: Adjust"; later ticks merge into it.
- */
-export function liveUpdate(live: LiveSession, settings: ApplySettings, firstOfDrag: boolean): void {
-  undoableMode('Flatter: Adjust', firstOfDrag ? 'entire' : 'merge', () => {
-    live.session.plan(settings);
-    try {
-      live.session.steer();
-    } catch {
-      // Cmd+Z took back teeth or strips the port still remembers: find them again and steer once more (2026-11-26).
-      live.port.forgetObjects();
-      live.session.steer();
-    }
-    live.state.settings = settings;
-  }, live.story.parent);
-}
-
-/** After a pause: read back, re-plan refused points, move misplaced teeth. Merges into the current step. */
-export function liveVerify(live: LiveSession): ApplyResult {
-  return undoableMode('Flatter: Adjust', 'merge', () => {
-    const r = live.session.verify(live.state.settings.maxRounds ?? DEFAULT_MAX_ROUNDS);
-    live.port.dropParkedTeeth();
-    saveState(live.story, live.state, live.port);
-    return r;
-  }, live.story.parent);
 }
 
 function saveState(story: Any, state: StoryState, port: DomPort): void {
@@ -574,7 +444,7 @@ function bakePreview(live: PreviewSession, settings: ApplySettings, timings: Rec
   });
   const oversetLines = set.filter((l) => l.start === undefined).length;
   const result: ApplyResult = {
-    ...planned, paragraphs, rounds: 0, teeth: 0, roundLog: [], oversetLines,
+    ...planned, paragraphs, oversetLines,
     linesPlanned: paragraphs.reduce((n, p) => n + p.visibleLines, 0),
     linesAsPlanned: paragraphs.reduce((n, p) => n + p.linesAsPlanned, 0),
   };
@@ -620,7 +490,7 @@ function previewBody(story: Any, settings: ApplySettings, scope: { from: number;
   removeBands(doc, String(story.id));
   const tFix = Date.now();
   if (fixSettings) fixSettingsInPlace(story, state, scope);
-  const port = new DomPort(doc, story, () => controlLayer(doc));
+  const port = new DomPort(doc, story);
   port.only = scope;
   if (state.tracking) port.baseTracking = { ...state.tracking };
   if (state.scale) port.baseScale = { ...state.scale };
@@ -784,11 +654,6 @@ export function previewIsStale(live: PreviewSession): boolean {
   return scopeSignature(live.story, live.scope) !== live.signature;
 }
 
-/** Set a story in strict alternating rag. One undo step. */
-export function applyFlatter(story: Any, settings: ApplySettings = {}, opts: { fixSettings?: boolean } = {}): ApplyReport {
-  return openSession(story, settings, opts).report;
-}
-
 /** The story Flatter last stored settings for, if any. */
 export function storedSettings(story: Any): ApplySettings | undefined {
   return readState(story)?.settings;
@@ -868,7 +733,7 @@ export function removeFlatter(story: Any): { teethRemoved: number; settingsResto
 /** Condition that marks the characters Freeze inserts, so Unfreeze removes exactly those. */
 export const FROZEN_CONDITION = 'Flatter frozen';
 
-/** The story is frozen: its line breaks are fixed characters (see freezeFlatter). */
+/** The story is frozen: its line breaks are fixed characters (Apply to whole story). */
 export function isFrozen(story: Any): boolean {
   return !!readState(story)?.frozen;
 }
@@ -877,77 +742,6 @@ export function isFrozen(story: Any): boolean {
 export function hasFixedBreaks(story: Any): boolean {
   const state = readState(story);
   return !!(state?.frozen || state?.baked);
-}
-
-/**
- * Freeze (plan §6.6): fix the current line breaks in the text, for hand-off to a computer whose
- * InDesign may hyphenate differently. Every visible line that does not already end a paragraph gets a
- * forced line break; a line InDesign hyphenated (or broke at a discretionary hyphen) also gets a real
- * hyphen. Both carry the condition "Flatter frozen". Teeth and band strips are removed; tracking stays.
- * Overset lines are left alone. One undo step.
- */
-export function freezeFlatter(story: Any): { breaks: number; hyphens: number; linesBefore: number; linesAfter: number } {
-  return undoable('Flatter: Freeze', () => {
-    const doc = story.parent;
-    const id = indesign();
-    // Paragraph numbers as they are now (paragraphs added or deleted since Apply), for the base tracking below.
-    const state = readCurrentState(story)?.state;
-    if (!state) throw new FlatterUserError('Apply Flatter to this story before freezing it.');
-    if (state.frozen) return { breaks: 0, hyphens: 0, linesBefore: 0, linesAfter: 0 };
-    story.recompose();
-    const text = Array.from(String(story.contents));
-    const paraStarts = [0];
-    text.forEach((c, k) => {
-      if (c === '\r') paraStarts.push(k + 1);
-    });
-    // Where each visible line ends (index of the next line's first character), read per frame.
-    const ends: { at: number; hyphen: boolean }[] = [];
-    let linesBefore = 0;
-    for (const container of asArray(story.textContainers)) {
-      const lines = container.lines;
-      const n = Number(lines.length);
-      if (!n) continue;
-      linesBefore += n;
-      const lengths = asArray(lines.everyItem().contents).map((c: Any) => Array.from(String(c)).length);
-      let at = Number(lines.item(0).characters.item(0).index);
-      for (let i = 0; i < n; i++) {
-        at += lengths[i]!;
-        const last = text[at - 1] ?? '';
-        const next = text[at];
-        // Story end, paragraph end, or a break that is already there: nothing to fix.
-        if (next === undefined || last === '\r' || last === '\n' || /[\u0003\u0004\u0018\u0019]/.test(last)) continue;
-        const hyphen = last === '\u00AD' || (/\p{L}/u.test(last) && /\p{L}/u.test(next));
-        ends.push({ at, hyphen });
-      }
-    }
-    let cond = doc.conditions.itemByName(FROZEN_CONDITION);
-    if (!cond.isValid) cond = doc.conditions.add({ name: FROZEN_CONDITION });
-    cond.visible = true;
-    let hyphens = 0;
-    // From the end backwards, so earlier positions stay valid.
-    for (const e of ends.reverse()) {
-      const p = paragraphAt(paraStarts, e.at - 1);
-      const base = state.tracking?.[String(p)] ?? Number(story.characters.item(Math.max(0, e.at - 1)).tracking);
-      story.insertionPoints.item(e.at).contents = id.SpecialCharacters.FORCED_LINE_BREAK;
-      if (e.hyphen) {
-        story.insertionPoints.item(e.at).contents = '-';
-        hyphens++;
-      }
-      const inserted = story.characters.itemByRange(e.at, e.at + (e.hyphen ? 1 : 0));
-      inserted.applyConditions([cond], true);
-      // No tracking after the line's last glyph: InDesign counts it when fitting the line.
-      inserted.tracking = base;
-    }
-    // The fixed breaks hold the lines now: teeth and strips go.
-    removeTeeth(doc, story);
-    removeBands(doc, String(story.id));
-    story.recompose();
-    let linesAfter = 0;
-    for (const container of asArray(story.textContainers)) linesAfter += Number(container.lines.length);
-    state.frozen = { at: new Date().toISOString(), breaks: ends.length, hyphens };
-    story.insertLabel(STORY_LABEL, JSON.stringify(state));
-    return { breaks: ends.length, hyphens, linesBefore, linesAfter };
-  }, story.parent);
 }
 
 export interface WholeStoryResult {
@@ -1071,7 +865,7 @@ export function startWholeStory(story: Any, settings: ApplySettings = {}): Whole
       // A live rag (a preview) gives way: its teeth and strips go, its tracking is reset before measuring.
       removeTeeth(doc, story);
       removeBands(doc, String(story.id));
-      port = new DomPort(doc, story, () => controlLayer(doc));
+      port = new DomPort(doc, story);
       // The tracking was reset to these bases above (resetTrackingTo): only record them, no second round of writes.
       if (state.tracking) port.baseTracking = { ...state.tracking };
       if (state.scale) port.baseScale = { ...state.scale };

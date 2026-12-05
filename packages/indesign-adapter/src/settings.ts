@@ -37,7 +37,7 @@ export const indesignNames = { singleLineComposer: 'Adobe Single-line Composer' 
 export const FIXED_FROM_AUTO = 'fixed leading (from auto)';
 
 export const REQUIRED_SETTINGS: readonly RequiredSetting[] = [
-  { attribute: 'composer', expected: (v) => v === indesignNames.singleLineComposer, fix: () => indesignNames.singleLineComposer, reason: 'The paragraph composer breaks earlier than the teeth allow; steering needs the single-line composer.', required: true },
+  { attribute: 'composer', expected: (v) => v === indesignNames.singleLineComposer, fix: () => indesignNames.singleLineComposer, reason: 'The paragraph composer re-breaks lines on its own; Flatter sets every line with the single-line composer.', required: true },
   { attribute: 'justification', expected: (v) => RAGGED_ALIGNMENTS.has(String(v)), fix: () => 'LEFT_ALIGN', reason: 'Flatter sets ragged text: left- or right-aligned (justified text becomes left-aligned).', required: true },
   { attribute: 'balanceRaggedLines', expected: (v) => v === false || v === 'NO_BALANCING', fix: () => false, reason: 'Balance Ragged Lines fights the planned rhythm.', required: true },
   { attribute: 'hyphenationZone', expected: 0, fix: () => 0, reason: 'A hyphenation zone lets InDesign skip planned hyphenation points.', required: true },
@@ -100,20 +100,12 @@ export function checkParagraph(paragraph: number, current: Record<string, Settin
 /** Story and frame level conditions found in spike S6. */
 export interface StoryConditions {
   opticalMarginAlignment: boolean;
-  /** Any frame of the story ignores text wrap. */
-  ignoresWrap: boolean;
-  /** "Text wrap only affects text beneath" (textPreferences.zOrderTextWrap). */
-  wrapOnlyBeneath: boolean;
-  /** The control layer is not the topmost layer. */
-  controlLayerNotOnTop: boolean;
   overset: boolean;
 }
 
 export function checkStory(c: StoryConditions): string[] {
   const out: string[] = [];
   if (c.opticalMarginAlignment) out.push('Optical margin alignment is on: lines would not break where planned (spike S6). Fix settings turns it off for this story.');
-  if (c.ignoresWrap) out.push('A frame of this story ignores text wrap, so the teeth have no effect. Fix settings turns "Ignore Text Wrap" off.');
-  if (c.wrapOnlyBeneath && c.controlLayerNotOnTop) out.push('"Text Wrap Only Affects Text Beneath" is on and the Flatter layer is not on top. Fix settings moves the layer to the top.');
   if (c.overset) out.push('The story is overset. Overset text cannot be measured; Flatter sets only the visible part.');
   return out;
 }

@@ -8,7 +8,7 @@ Flatter is a plugin for Adobe InDesign that gives ragged text (Flattersatz) an e
 
 ### [⬇ Download Flatter](https://github.com/nyannurs/flatter/releases/latest/download/Flatter.ccx)
 
-Version 0.9.1 · Mac · English InDesign 2026 or newer
+Version 0.9.5 · Mac · tested on English InDesign 2027
 
 ## AI Disclaimer
 
@@ -18,7 +18,7 @@ This plugin was built by iterating with Claude Code. I did not write a single li
 
 ## Install (2 minutes)
 
-You need **InDesign 2026 or newer** and the **Creative Cloud app** (the app you installed InDesign with). Make sure you are signed in to it.
+You need **InDesign 2027** (2026 may work but is not tested any more) and the **Creative Cloud app** (the app you installed InDesign with). Make sure you are signed in to it.
 
 1. **Open InDesign once, then quit it.** (InDesign → Quit InDesign.)
 2. **Double-click the file you downloaded** (`Flatter.ccx`, usually in your Downloads folder). The Creative Cloud app opens.
@@ -77,7 +77,7 @@ Unfreeze and Remove rag still work after saving, reopening or editing the docume
 Install the Creative Cloud app from [adobe.com](https://www.adobe.com/creativecloud/desktop-app.html), sign in, open InDesign once, and try again.
 
 **Creative Cloud shows a red "installation failed" message.**
-Check that you have InDesign 2026 or newer. Otherwise click **Details** on the message, copy the text, and [send it to me](../../issues/new).
+Check that you have InDesign 2027. Otherwise click **Details** on the message, copy the text, and [send it to me](../../issues/new).
 
 **I can't find Flatter in InDesign.**
 Quit InDesign completely and open it again. Then look under **Plug-Ins → Flatter**.
@@ -101,7 +101,7 @@ Open the Creative Cloud app → **Manage Plugins** (in the app's menu or under S
 ## Good to know
 
 - Works with left- and right-aligned text, text wrap around images, indents, drop caps, columns, threaded frames and InDesign's special characters.
-- Tested on Mac with English InDesign 2026 and 2027. Windows and other InDesign languages should work but are untested.
+- Tested on Mac with English InDesign 2027. InDesign 2026, Windows and other InDesign languages should work but are untested.
 - Not on the Adobe Marketplace yet, which is why Creative Cloud shows a warning when you install it.
 - Once a day Flatter asks GitHub whether a newer version exists and then shows **New version available** under its name; click it for the download page. It sends nothing else and never installs anything by itself.
 - Found a bug or have an idea? [Open an issue](../../issues/new).
@@ -134,7 +134,7 @@ npm run package         # release build → dist/Flatter-<version>.ccx and dist/
 |---|---|
 | `packages/core` | line-break solver (pure TypeScript) |
 | `packages/hyphenation` | patterns, German analyser, Sinneinheiten |
-| `packages/indesign-adapter` | plan, steer, read back; InDesign DOM |
+| `packages/indesign-adapter` | plan, write the line breaks and spacing, read back; InDesign DOM |
 | `packages/panel` | the UXP panel (watcher for live editing runs as an InDesign idle task) |
 | `packages/simulator` | SVG simulator and playground |
 

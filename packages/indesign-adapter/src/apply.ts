@@ -1,19 +1,15 @@
 /**
- * The apply loop (plan §3 "plan, then steer", §6.2): measure → hyphenation
- * points → solve → steer with teeth → read back → re-plan refused points and
- * move teeth that sit on the wrong line, until InDesign sets every line as planned.
+ * Planning (plan §3, §6.2): measure → hyphenation points → solve every paragraph against the lines read back (frame
+ * widths, columns). What the plan writes into the text (fixed breaks, tracking, scale) comes from bakeList; dom.ts
+ * writes it and reads the lines back.
  */
 import { opposite, solveParagraph, type FlatterSettings, type HyphenClass, type Item, type Plan, type Role } from '@flatter/core';
 import { createHyphenator, createSenseRule, type Hyphenator, type HyphenLanguage } from '@flatter/hyphenation';
-import { bandsFor, mergeBands, slotsForPlan, textArea, toothFor, sameSlot, type BandSpec, type LineSlot, type ToothSpec } from './geometry.ts';
-import { ragOnLeft } from './settings.ts';
+import { textArea, type LineSlot } from './geometry.ts';
 import { itemsFromMeasured, mergePoints, type MeasuredParagraph } from './items.ts';
 import { predictSlots, type FlowParagraph } from './flow.ts';
 import { isNoLanguage, languageOf, localeOf, MIXED_LANGUAGES } from './languages.ts';
 import type { ParagraphData, Port, ReadLine, TrackingSpan } from './port.ts';
-
-/** Read-back rounds after steering (see FlatterSession.verify). */
-export const DEFAULT_MAX_ROUNDS = 12;
 
 export interface ApplySettings extends Omit<FlatterSettings, 'measure' | 'language' | 'firstLineIndent' | 'startRole'> {
   /** Flatterzone as a share of each paragraph's measure (panel slider). Overrides flatterzone. */
@@ -24,8 +20,6 @@ export interface ApplySettings extends Omit<FlatterSettings, 'measure' | 'langua
   continuous?: boolean;
   /** Sinneinheiten penalties; default on for German, off for English. */
   sense?: boolean;
-  /** Read-back rounds before giving up. */
-  maxRounds?: number;
   /**
    * Precise tracking: largest change of a word space, as a share of the paragraph's space width
    * (panel slider, e.g. 0.3 = ±30 %). Converted per paragraph into tracking.wordSpaceMax (ADR-015).
@@ -36,14 +30,6 @@ export interface ApplySettings extends Omit<FlatterSettings, 'measure' | 'langua
    * e.g. 0.15 = down to 85 %). Undefined: the same as wordSpaceShare. Converted into tracking.wordSpaceMin.
    */
   wordSpaceMinShare?: number;
-  /** Show the Flatterzone and band behind the text (panel switch). */
-  showBands?: boolean;
-  /**
-   * Draft while a slider moves: word spaces are left out (letter tracking only), because writing every
-   * word space costs about 0.3 ms each (1,700 per tick in a 100-line story). The panel applies the full
-   * settings once the slider stops.
-   */
-  draft?: boolean;
 }
 
 export interface ParagraphResult {
@@ -51,8 +37,6 @@ export interface ParagraphResult {
   plan: Plan;
   /** Every planned line was set by InDesign exactly as planned. */
   steered: boolean;
-  /** Hyphenation points InDesign refused during this run (word with hyphen). */
-  refused: string[];
   unsupported: string[];
   /** Lines of the plan that are visible in a frame; the rest are overset. */
   visibleLines: number;
@@ -63,21 +47,16 @@ export interface ParagraphResult {
     line: number;
     planned: { lastVisible: number; hyphen: boolean; steerWidth: number; text: string };
     got?: { lastVisible: number; hyphenated: boolean; width: number; text: string };
-    slotUsed?: LineSlot;
     slotGot?: LineSlot;
   };
 }
 
 export interface ApplyResult {
   paragraphs: ParagraphResult[];
-  rounds: number;
   linesPlanned: number;
   linesAsPlanned: number;
-  teeth: number;
   /** Lines given tracking (Laufweite) by the rescue. */
   trackedLines: number;
-  /** Per verify round: paragraphs off plan, of them with lines in other frame widths, refused points learned, and paragraphs set as planned whose lines sit elsewhere than steered for. */
-  roundLog?: { open: number; widths: number; refused: number; moved: number }[];
   /** Lines whose word spaces were tracked (ADR-015). */
   spacedLines: number;
   /** Lines whose glyphs are scaled (2026-12-02). */
@@ -154,7 +133,6 @@ interface Working {
   measured: MeasuredParagraph;
   items: Item[];
   plan: Plan;
-  refused: string[];
   /** Per-line measures the plan was made with (frames of different widths), or undefined. */
   widths?: number[] | undefined;
   /** Hyphenation points at lines that will end a column or frame (not hyphenated there), as item indices. */
@@ -167,11 +145,9 @@ interface Working {
 }
 
 /**
- * A Flatter session on one story, as the panel uses it (plan §6.3):
- * prepare() measures and probes once; plan() re-solves in milliseconds on every
- * slider tick; steer() moves the teeth without reading back; verify() reads
- * back, re-plans refused points and moves misplaced teeth until InDesign sets
- * every line as planned.
+ * A Flatter session on one story, as the panel uses it (plan §6.3): prepare() measures and probes once and reads the
+ * lines back; plan() re-solves in milliseconds on every slider tick; bakeList() gives what to write; result() reports
+ * the plans against the lines read back.
  */
 export class FlatterSession {
   private readonly port: Port;
@@ -180,13 +156,9 @@ export class FlatterSession {
   private current: ReadLine[] = [];
   /** The read-back lines per paragraph (one pass over `current`, instead of a filter per paragraph and call). */
   private byParagraph = new Map<number, ReadLine[]>();
-  private teeth: ToothSpec[] = [];
-  private usedSlots = new Map<number, LineSlot[]>();
   private probeCheck = { checked: 0, empty: 0 };
   private settings: ApplySettings = {};
   private overset = false;
-  rounds = 0;
-  private roundLog: { open: number; widths: number; refused: number; moved: number }[] = [];
 
   constructor(port: Port) {
     this.port = port;
@@ -274,7 +246,7 @@ export class FlatterSession {
         hardBreaks: (c) => probed?.get(c),
         ...(sense ? { breakCost: createSenseRule(lang) } : {}),
       });
-      this.work.push({ data, measured, items: measured.items, plan: undefined as unknown as Plan, refused: [] });
+      this.work.push({ data, measured, items: measured.items, plan: undefined as unknown as Plan });
     }
   }
 
@@ -354,49 +326,6 @@ export class FlatterSession {
   }
 
   /**
-   * Place teeth for the current plans where their lines will sit: the planned lines poured into the columns read
-   * back last (flow.ts), so a paragraph that gains or loses a line does not leave every later tooth one line off.
-   * A line that stays where it was keeps the slot read back for it.
-   */
-  steer(): void {
-    this.teeth = [];
-    this.usedSlots = new Map();
-    const predicted = predictSlots(this.current, this.flowParagraphs(), this.port.narrow?.bind(this.port));
-    for (const w of this.work) {
-      const now = this.linesOf(w.data.index).map((l) => l.slot);
-      const ahead = predicted.get(w.data.index);
-      const slots = ahead
-        ? ahead.slice(0, w.plan.lines.length).map((s, i) => (now[i] && now[i]!.page === s.page && now[i]!.column === s.column && Math.abs(now[i]!.baseline - s.baseline) < 0.01 ? now[i]! : withCap(w.data, i, s, now[i], now.length > 1 ? now[now.length - 1] : undefined)))
-        : slotsForPlan(w.plan.lines.length, now, w.data.leading);
-      this.usedSlots.set(w.data.index, slots);
-      w.plan.lines.forEach((line, i) => {
-        const slot = slots[i];
-        const ragLeft = !!slot && ragOnLeft(w.data.alignment, slot.rightHand ?? true);
-        const indentAfterWrap = ragLeft ? (w.data.indentsAtWrap !== false ? (w.data.leftIndent ?? 0) : 0) + (i === 0 ? w.data.firstLineIndent : 0) : 0;
-        const t = slot && toothFor(line, slot, w.data.index, i, { ragLeft, indentAfterWrap });
-        if (t) this.teeth.push(t);
-      });
-    }
-    // Overset lines get neither teeth nor tracking: they are not visible, and writing their tracking
-    // took most of a slider tick in a long overset story (2026-10-17).
-    // Teeth first: moving a wrap object after the text changed made InDesign recompose on every move.
-    this.port.beginWrites?.();
-    try {
-      this.port.setTeeth(this.teeth);
-      for (const w of this.work) this.port.setTracking(w.data.index, trackingSpans(w, this.usedSlots.get(w.data.index) ?? []));
-      if (this.port.setScale) for (const w of this.work) this.port.setScale(w.data.index, scaleSpans(w, this.usedSlots.get(w.data.index) ?? []));
-    } finally {
-      this.port.endWrites?.();
-    }
-    if (this.port.setBands) {
-      const bands: BandSpec[] = this.settings.showBands
-        ? this.work.flatMap((w) => bandsFor(w.plan, this.usedSlots.get(w.data.index) ?? [], w.data.leading, w.data.alignment))
-        : [];
-      this.port.setBands(mergeBands(bands));
-    }
-  }
-
-  /**
    * What Set whole story writes: per paragraph, the tracking of every planned line (visible or not) and the places
    * where a forced line break goes (paragraph-relative position of the next line's first character), with a hyphen
    * where the line ends inside a word. Lines that already end at a forced break get none.
@@ -438,103 +367,13 @@ export class FlatterSession {
     return [...out.values()];
   }
 
-  /**
-   * Read back and correct until every line is set as planned (or maxRounds).
-   * Each round: read lines; re-plan points InDesign refused; if anything changed, steer again.
-   * Long stories in several columns settle a column boundary at a time, so up to 12 rounds, but stop when three
-   * rounds in a row bring no improvement (2026-10-30).
-   */
-  verify(maxRounds = this.settings.maxRounds ?? DEFAULT_MAX_ROUNDS): ApplyResult {
-    let best = Infinity;
-    let stale = 0;
-    this.roundLog = [];
-    // Rounds of this verify only (it counted on across slider moves before, 2026-11-26).
-    this.rounds = 0;
-    // The last thing done was steering, so the read-back no longer shows the current lines.
-    let steered = false;
-    for (let round = 0; round < maxRounds; round++) {
-      this.rounds++;
-      this.readBack();
-      steered = false;
-      let changed = false;
-      let resolved = false;
-      let open = 0;
-      let learned = false;
-      const log = { open: 0, widths: 0, refused: 0, moved: 0 };
-      this.roundLog.push(log);
-      for (const w of this.work) {
-        const got = this.linesOf(w.data.index);
-        // The paragraph's lines sit in frames of other widths than planned for: plan again.
-        const widths = lineMeasuresFor(w.data, got.map((l) => l.slot));
-        if (!sameWidths(widths, w.widths)) {
-          w.widths = widths;
-          w.plan = solve(itemsFor(w), w.data, this.settings, w.plan.startRole, widths);
-          w.solvedWith = undefined;
-          resolved = true;
-          changed = true;
-          open++;
-          log.open++;
-          log.widths++;
-          continue;
-        }
-        const used = this.usedSlots.get(w.data.index) ?? [];
-        const bad = firstMismatch(w, got, this.overset);
-        if (bad < 0) {
-          if (got.some((l, i) => used[i] && !sameSlot(l.slot, used[i]!))) {
-            changed = true;
-            log.moved++;
-          }
-          continue;
-        }
-        this.port.forgetTracking?.(w.data.index);
-        const line = w.plan.lines[bad];
-        const at = got[bad];
-        if (line?.endsWithHyphen && at && used[bad] && sameSlot(at.slot, used[bad]!)) {
-          const pen = w.items[line.breakAt]!;
-          if (pen.type === 'penalty') {
-            const e = w.measured.charRange[line.endItem - 1]![1];
-            w.refused.push((w.data.chars.slice(0, e).join('').split(/\s/).pop() ?? '') + (pen.width > 0 ? '-' : ''));
-            learned = true;
-            log.refused++;
-            // InDesign decides per word: refuse the same point in every occurrence of the word, so a
-            // repeated word costs one round, not one round per occurrence (2026-10-17).
-            const same = new Set(sameWordPoints(w.items, line.breakAt));
-            w.items = w.items.map((it, k) => (same.has(k) && it.type === 'penalty' ? { ...it, quality: 'X' as HyphenClass } : it));
-            w.plan = solve(itemsFor(w), w.data, this.settings, w.plan.startRole, w.widths);
-            w.solvedWith = undefined;
-            resolved = true;
-          }
-        }
-        changed = true;
-        open++;
-        log.open++;
-      }
-      if (!changed) break;
-      // Progress: fewer paragraphs off their plan, or a hyphenation point InDesign refused is now known.
-      if (open < best || learned) {
-        best = Math.min(best, open);
-        stale = 0;
-      } else if (++stale >= 3) break;
-      // Rhythm across paragraphs: a paragraph planned again may end on the other role, so the ones after it start
-      // again from there (2026-11-26).
-      if (resolved && this.settings.continuous) this.solveAll(this.settings);
-      this.avoidColumnEndHyphens();
-      this.steer();
-      steered = true;
-    }
-    // Out of rounds right after steering: read back once more, so the result describes what InDesign now shows.
-    if (steered) this.readBack();
-    return this.result();
-  }
-
   result(): ApplyResult {
-    const usedSlots = this.usedSlots;
     const results: ParagraphResult[] = this.work.map((w) => {
       const got = this.linesOf(w.data.index);
       const bad = firstMismatch(w, got, this.overset);
       const visibleLines = this.overset ? Math.min(got.length, w.plan.lines.length) : w.plan.lines.length;
       const linesAsPlanned = w.plan.lines.filter((line, i) => matches(w, line, got[i])).length;
-      const r: ParagraphResult = { index: w.data.index, plan: w.plan, steered: bad < 0, refused: w.refused, unsupported: [...new Set([...w.measured.unsupported, ...(w.data.unsupported ?? [])])], visibleLines, linesAsPlanned };
+      const r: ParagraphResult = { index: w.data.index, plan: w.plan, steered: bad < 0, unsupported: [...new Set([...w.measured.unsupported, ...(w.data.unsupported ?? [])])], visibleLines, linesAsPlanned };
       // InDesign may set more lines than planned: the first extra line then has no plan to compare with.
       const planned = w.plan.lines[Math.min(bad, w.plan.lines.length - 1)];
       if (bad >= 0 && planned) {
@@ -547,7 +386,6 @@ export class FlatterSession {
           line: bad,
           planned: { lastVisible: last, hyphen: line.endsWithHyphen, steerWidth: line.steerWidth, text: textOf(last - 20, last) },
           ...(g ? { got: { lastVisible: g.lastVisible, hyphenated: g.hyphenated, width: w.data.advances.slice(lineStart(bad), g.lastVisible + 1).reduce((s2, x) => s2 + x, 0), text: textOf(g.lastVisible - 20, g.lastVisible) } } : {}),
-          ...(usedSlots.get(w.data.index)?.[bad] ? { slotUsed: usedSlots.get(w.data.index)![bad]! } : {}),
           ...(g ? { slotGot: g.slot } : {}),
         };
       }
@@ -564,7 +402,7 @@ export class FlatterSession {
     const oversetLines = this.overset
       ? this.work.reduce((s, w) => s + (w.data.index > lastShown ? w.plan.lines.length : w.data.index === lastShown ? Math.max(0, w.plan.lines.length - this.linesOf(w.data.index).length) : 0), 0)
       : 0;
-    return { paragraphs: results, rounds: this.rounds, linesPlanned: linesPlanned - oversetLines, linesAsPlanned, teeth: this.teeth.length, trackedLines, spacedLines, scaledLines, oversetLines, probeCheck: { ...this.probeCheck }, roundLog: [...this.roundLog] };
+    return { paragraphs: results, linesPlanned: linesPlanned - oversetLines, linesAsPlanned, trackedLines, spacedLines, scaledLines, oversetLines, probeCheck: { ...this.probeCheck } };
   }
 
   private hyphenator(lang: HyphenLanguage): Hyphenator {
@@ -572,15 +410,6 @@ export class FlatterSession {
     if (!h) this.hyphenators.set(lang, (h = createHyphenator({ language: lang })));
     return h;
   }
-}
-
-/** One-shot: prepare, plan, steer and verify. */
-export function applyToPort(port: Port, settings: ApplySettings = {}): ApplyResult {
-  const session = new FlatterSession(port);
-  session.prepare(settings);
-  session.plan(settings);
-  session.steer();
-  return session.verify(settings.maxRounds ?? DEFAULT_MAX_ROUNDS);
 }
 
 /**
@@ -594,19 +423,6 @@ export function applyToPort(port: Port, settings: ApplySettings = {}): ApplyResu
  */
 function startReadBack(data: ParagraphData, i: number): boolean {
   return (!!data.dropCap && i < data.dropCap.lines) || !!data.indentHere;
-}
-
-/**
- * A predicted slot for such a line: flow.ts does not know the cap or the indent, so its text starts that much further
- * right than predicted, as far as the read-back shows now (for Indent to Here, the paragraph's last line read back).
- */
-function withCap(data: ParagraphData, i: number, predicted: LineSlot, current: LineSlot | undefined, lastRead?: LineSlot): LineSlot {
-  if (!startReadBack(data, i)) return predicted;
-  const now = current ?? (data.indentHere && i > 0 ? lastRead : undefined);
-  if (!now?.columnBounds || now.columnLeft === undefined) return predicted;
-  const indents = { left: data.leftIndent ?? 0, right: data.rightIndent ?? 0, first: data.firstLineIndent, atWrap: data.indentsAtWrap !== false };
-  const capWidth = now.startX - textArea(now.columnBounds, [now.columnLeft, now.columnRight], indents, i === 0)[0];
-  return capWidth > 0 ? { ...predicted, startX: predicted.startX + capWidth } : predicted;
 }
 
 export function lineMeasuresFor(data: ParagraphData, slots: readonly LineSlot[]): number[] | undefined {
@@ -629,17 +445,9 @@ export function lineMeasuresFor(data: ParagraphData, slots: readonly LineSlot[])
   return out.every((m) => Math.abs(m - data.measure) < 0.01) ? undefined : out;
 }
 
-function sameWidths(a: readonly number[] | undefined, b: readonly number[] | undefined): boolean {
-  if (!a || !b) return a === b;
-  // Lines beyond the list take its last entry, so compare over the longer list.
-  const n = Math.max(a.length, b.length);
-  for (let i = 0; i < n; i++) if (Math.abs(a[Math.min(i, a.length - 1)]! - b[Math.min(i, b.length - 1)]!) > 0.01) return false;
-  return true;
-}
-
 function solve(items: Item[], data: ParagraphData, settings: ApplySettings, startRole: Role | undefined, widths?: readonly number[]): Plan {
   const lang = hyphenLanguage(data.language);
-  const { continuous: _c, sense: _s, maxRounds: _m, zoneShare, bandShare, wordSpaceShare, wordSpaceMinShare, showBands: _b, draft, ...rest } = settings;
+  const { continuous: _c, sense: _s, zoneShare, bandShare, wordSpaceShare, wordSpaceMinShare, ...rest } = settings;
   const flatterzone = zoneShare !== undefined ? zoneShare * data.measure : rest.flatterzone;
   const band = bandShare !== undefined && flatterzone !== undefined ? bandShare * flatterzone : rest.band;
   return solveParagraph(items, {
@@ -656,7 +464,7 @@ function solve(items: Item[], data: ParagraphData, settings: ApplySettings, star
           tracking: {
             ...rest.tracking,
             emSize: rest.tracking.emSize ?? data.size,
-            ...(wordSpaceShare !== undefined && rest.tracking.mode === 'precise' && !draft
+            ...(wordSpaceShare !== undefined && rest.tracking.mode === 'precise'
               ? {
                   wordSpaceMax: (wordSpaceShare * spaceWidthOf(data) * 1000) / data.size,
                   wordSpaceMin: ((wordSpaceMinShare ?? wordSpaceShare) * spaceWidthOf(data) * 1000) / data.size,
@@ -664,7 +472,7 @@ function solve(items: Item[], data: ParagraphData, settings: ApplySettings, star
               : {}),
             // Glyph scaling waits while a slider moves, like word spaces; a paragraph whose scale the designer varied
             // on purpose is never scaled (its letters would lose their own scale).
-            ...(draft || data.mixedScale ? { glyphScaleMax: 0 } : {}),
+            ...(data.mixedScale ? { glyphScaleMax: 0 } : {}),
             ...(data.ligatureBreak !== undefined ? { ligatureBreak: data.ligatureBreak } : {}),
           },
         }
@@ -718,33 +526,6 @@ function scaleSpans(w: Working, slots: readonly unknown[]): TrackingSpan[] {
     if (to > from) spans.push({ from, to, units: l.glyphScale });
   });
   return spans;
-}
-
-/**
- * Penalties at the same place in the same word as the penalty at index k: same word (wordKey) and the
- * same text of the word before the point.
- */
-export function sameWordPoints(items: readonly Item[], k: number): number[] {
-  const where = (p: number): string | undefined => {
-    let prefix = '';
-    let key: string | undefined;
-    for (let j = p - 1; j >= 0; j--) {
-      const it = items[j]!;
-      if (it.type === 'glue') return undefined;
-      if (it.type !== 'box') continue;
-      prefix = (it.text ?? '') + prefix;
-      key = it.wordKey;
-      if (it.wordStart) return key === undefined ? undefined : `${key}\u0000${prefix}`;
-    }
-    return undefined;
-  };
-  const target = where(k);
-  if (target === undefined) return [k];
-  const out: number[] = [];
-  items.forEach((it, p) => {
-    if (it.type === 'penalty' && !it.forced && where(p) === target) out.push(p);
-  });
-  return out.length ? out : [k];
 }
 
 /** The paragraph's items with the points at column ends taken out (class X: never used). */

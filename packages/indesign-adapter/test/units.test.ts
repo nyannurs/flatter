@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Plan, PlannedLine } from '@flatter/core';
-import { bandsFor, mixedValueStarts, mergeBands, ragOnLeft, textArea, checkParagraph, checkStory, itemsFromMeasured, mergePoints, sameWordPoints, toothFor, type LineSlot } from '../src/index.ts';
+import { mixedValueStarts, ragOnLeft, textArea, checkParagraph, checkStory, itemsFromMeasured, mergePoints } from '../src/index.ts';
 
 const adv = (s: string) => [...s].map((c) => (c === ' ' ? 2.5 : 5));
 
@@ -93,36 +92,6 @@ describe('mergePoints (spike S3)', () => {
   });
 });
 
-describe('toothFor', () => {
-  const slot: LineSlot = { page: 0, baseline: 100, startX: 20, columnRight: 320, gutter: 12, size: 10 };
-  const line = (kind: PlannedLine['kind'], steerWidth: number) => ({ kind, steerWidth }) as PlannedLine;
-
-  it('places a thin tooth from the steering width to just past the column edge', () => {
-    const t = toothFor(line('band', 250), slot, 0, 3)!;
-    expect(t.bounds[1]).toBe(270);
-    expect(t.bounds[3]).toBe(322);
-    expect(t.bounds[2] - t.bounds[0]).toBeCloseTo(0.1);
-    expect((t.bounds[0] + t.bounds[2]) / 2).toBeCloseTo(100 - 2.25);
-    expect(t).toMatchObject({ paragraph: 0, line: 3 });
-  });
-
-  it('never reaches more than half the gutter into the next column', () => {
-    expect(toothFor(line('band', 250), { ...slot, gutter: 2 }, 0, 0)!.bounds[3]).toBeCloseTo(320.9);
-  });
-
-  it('skips last lines and forced lines', () => {
-    expect(toothFor(line('last', 100), slot, 0, 0)).toBeUndefined();
-    expect(toothFor(line('forced', 100), slot, 0, 0)).toBeUndefined();
-  });
-
-  it('parks the tooth of a line steered to the full measure just outside the column', () => {
-    const t = toothFor(line('band', 300), slot, 0, 0)!;
-    expect(t.bounds[1]).toBeGreaterThan(slot.columnRight);
-    // Columns that touch leave no room outside: no tooth.
-    expect(toothFor(line('band', 300), { ...slot, gutter: 0 }, 0, 0)).toBeUndefined();
-  });
-});
-
 describe('settings', () => {
   it('lists what a paragraph needs changed', () => {
     const issues = checkParagraph(0, { composer: 'Adobe Paragraph Composer', justification: 'LEFT_ALIGN', hyphenationZone: 36, providerHyphenationStyle: 'HYPH_ALL', hyphenateCapitalizedWords: false }, 'German: 2006 Reform');
@@ -135,54 +104,8 @@ describe('settings', () => {
   });
 
   it('reports story conditions found in spike S6', () => {
-    expect(checkStory({ opticalMarginAlignment: true, ignoresWrap: true, wrapOnlyBeneath: true, controlLayerNotOnTop: true, overset: false })).toHaveLength(3);
-    expect(checkStory({ opticalMarginAlignment: false, ignoresWrap: false, wrapOnlyBeneath: true, controlLayerNotOnTop: false, overset: false })).toEqual([]);
-  });
-});
-
-describe('bandsFor', () => {
-  const slot = (page: number, baseline: number, startX = 40): LineSlot => ({ page, baseline, startX, columnRight: 240, gutter: 12, size: 10 });
-  const plan = (available: number[]) =>
-    // Measure 200: a line with less available width has that much first-line indent.
-    ({ params: { band: 10, flatterzone: 30, measure: 200 }, lines: available.map((a) => ({ available: a, indent: 200 - a })) }) as unknown as Plan;
-
-  it('draws a long and a short strip per stretch of lines in one column', () => {
-    const bands = bandsFor(plan([200, 200, 200]), [slot(0, 100), slot(0, 112), slot(0, 124)], 12);
-    expect(bands).toHaveLength(2);
-    expect(bands[0]).toMatchObject({ kind: 'long', page: 0 });
-    // Measure ends at 40 + 200: long band 230–240, short band 200–210.
-    expect(bands[0]!.bounds[1]).toBeCloseTo(230);
-    expect(bands[0]!.bounds[3]).toBeCloseTo(240);
-    expect(bands[1]!.bounds[1]).toBeCloseTo(200);
-    expect(bands[1]!.bounds[3]).toBeCloseTo(210);
-    // From above the first line to below the last.
-    expect(bands[0]!.bounds[0]).toBeLessThan(100 - 8);
-    expect(bands[0]!.bounds[2]).toBeGreaterThan(124);
-  });
-
-  it('starts new strips in the next frame and leaves out overset lines', () => {
-    const bands = bandsFor(plan([200, 200, 200, 200]), [slot(0, 100), slot(0, 112), slot(1, 50), undefined], 12);
-    expect(bands.map((b) => `${b.kind}@${b.page}`)).toEqual(['long@0', 'short@0', 'long@1', 'short@1']);
-  });
-
-  it('scales the strips with a wider frame', () => {
-    // Line 3 sits in a frame twice as wide: zone and band double.
-    const wide = { params: { band: 10, flatterzone: 30, measure: 200 }, lines: [200, 200, 400].map((a) => ({ available: a, indent: 0 })) } as unknown as Plan;
-    const bands = bandsFor(wide, [slot(0, 100), slot(0, 112), { ...slot(1, 50), columnRight: 440 }], 12);
-    expect(bands[2]!.bounds[3]).toBeCloseTo(440);
-    expect(bands[2]!.bounds[3] - bands[2]!.bounds[1]).toBeCloseTo(20);
-    expect(bands[3]!.bounds[3]).toBeCloseTo(440 - 60);
-  });
-
-  it('draws nothing for a paragraph without rag lines (a one-line heading)', () => {
-    const heading = { params: { band: 10, flatterzone: 30, measure: 200 }, lines: [{ available: 200, indent: 0, kind: 'last' }] } as unknown as Plan;
-    expect(bandsFor(heading, [slot(0, 100)], 12)).toEqual([]);
-  });
-
-  it('uses each line\'s own start, so a first-line indent does not shift the measure', () => {
-    // First line indented by 10: starts at 50 with 190 available; the measure still ends at 240.
-    const bands = bandsFor(plan([190, 200]), [slot(0, 100, 50), slot(0, 112, 40)], 12);
-    expect(bands[0]!.bounds[3]).toBeCloseTo(240);
+    expect(checkStory({ opticalMarginAlignment: true, overset: true })).toHaveLength(2);
+    expect(checkStory({ opticalMarginAlignment: false, overset: false })).toEqual([]);
   });
 });
 
@@ -214,32 +137,6 @@ describe('which side is ragged', () => {
     expect(ragOnLeft('AWAY_FROM_BINDING_SIDE', false)).toBe(false);
   });
 
-  it('mirrors teeth and strips for right-aligned text', () => {
-    const slot: LineSlot = { page: 0, baseline: 100, startX: 40, columnLeft: 40, columnRight: 240, gutter: 12, size: 10 };
-    const line = { kind: 'band', available: 200, steerWidth: 150, indent: 0 } as never;
-    const t = toothFor(line, slot, 0, 1, { ragLeft: true, indentAfterWrap: 5 })!;
-    // The text may run from 240 - 150 = 90; with 5 pt of indent after the wrap the tooth ends at 85, outside the column on the left.
-    expect(t.bounds[3]).toBeCloseTo(85);
-    expect(t.bounds[1]).toBeLessThan(40);
-    const plan = { params: { band: 10, flatterzone: 30, measure: 200 }, lines: [{ available: 200, indent: 0 }] } as unknown as Plan;
-    const [long, short] = bandsFor(plan, [slot], 12, 'RIGHT_ALIGN');
-    expect([long!.bounds[1], long!.bounds[3]]).toEqual([40, 50]);
-    expect([short!.bounds[1], short!.bounds[3]]).toEqual([70, 80]);
-  });
-});
-
-describe('mergeBands', () => {
-  const band = (kind: 'long' | 'short', column: number | undefined, top: number, bottom: number, left = 200, right = 240, page = 0) => ({ page, kind, column, bounds: [top, left, bottom, right] as [number, number, number, number] });
-
-  it('joins the strips of one column into one per kind', () => {
-    const merged = mergeBands([band('long', 0, 90, 130), band('short', 0, 90, 130, 170, 180), band('long', 0, 140, 200), band('short', 0, 140, 200, 170, 180)]);
-    expect(merged.map((b) => `${b.kind} ${b.bounds[0]}-${b.bounds[2]}`)).toEqual(['long 90-200', 'short 90-200']);
-  });
-
-  it('keeps other columns, pages, edges and unknown columns apart', () => {
-    const merged = mergeBands([band('long', 0, 90, 130), band('long', 1, 90, 130), band('long', 0, 140, 200, 210), band('long', undefined, 90, 130), band('long', undefined, 140, 200), band('long', 0, 90, 130, 200, 240, 1)]);
-    expect(merged).toHaveLength(6);
-  });
 });
 
 describe('typed hyphens in compounds', () => {
@@ -254,13 +151,7 @@ describe('typed hyphens in compounds', () => {
     expect(boxes).toContain('master-builder');
     expect(boxes).toContain('long-');
   });
-  it('finds the same point in every occurrence of a word', () => {
-    const t = 'a master-builder, the master-builder and long-term';
-    const m = itemsFromMeasured([...t], adv(t), { hyphenWidth: 3 });
-    const pens = m.items.map((it, k) => (it.type === 'penalty' ? k : -1)).filter((k) => k >= 0);
-    expect(sameWordPoints(m.items, pens[0]!)).toEqual([pens[0], pens[1]]);
-    expect(sameWordPoints(m.items, pens[2]!)).toEqual([pens[2]]);
-  });
+
 });
 
 describe('mixedValueStarts (glyph scale left alone, 2026-12-02)', () => {
