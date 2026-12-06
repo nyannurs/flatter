@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { analyseGerman, createHyphenator, neverHyphenateToken, render, syllabifyPart } from '../src/index.ts';
+import { createHyphenator, neverHyphenateToken, render } from '../src/index.ts';
+import { analyseGerman, syllabifyPart } from '../src/german.ts';
 
 const de = createHyphenator({ language: 'de' });
 const us = createHyphenator({ language: 'en-US' });
@@ -73,6 +74,40 @@ describe('consensus classes', () => {
   it('lets an injected authority replace the patterns (InDesign probe, plan §5.4)', () => {
     const h = createHyphenator({ language: 'de', authority: { name: 'InDesign', points: () => [] } });
     expect(h.classify('Flattersatz').every((p) => p.quality !== 'A' && p.quality !== 'B')).toBe(true);
+  });
+
+  it('lets an injected second opinion replace the default one', () => {
+    const silent = createHyphenator({ language: 'de', opinion: { name: 'silent', points: () => [] } });
+    const pts = silent.classify('Flattersatz');
+    expect(pts.length).toBeGreaterThan(0);
+    for (const p of pts) {
+      expect(p.quality).toBe('C');
+      expect(p.reasons).toContain('only TeX patterns de-1996 allows it');
+    }
+    const agreeing = createHyphenator({ language: 'de', opinion: { name: 'echo', points: (w) => de.classify(w).map((p) => p.index) } });
+    expect(safe(agreeing, 'Flattersatz')).toBe(safe(de, 'Flattersatz'));
+  });
+
+  it('matches exceptions in both spellings of ß in Swiss German (2026-12-06)', () => {
+    const eszett = createHyphenator({ language: 'de-CH', exceptions: ['Fuß=ball'] });
+    expect(safe(eszett, 'Fussball')).toBe('Fuss-ball');
+    expect(cls(eszett, 'Fussball', 4)).toBe('A');
+    expect(safe(eszett, 'Fußball')).toBe('Fuß-ball');
+    const ss = createHyphenator({ language: 'de-CH', exceptions: ['Fuss=ball'] });
+    expect(safe(ss, 'Fußball')).toBe('Fuß-ball');
+    expect(cls(ss, 'Fußball', 3)).toBe('A');
+    expect(safe(ss, 'Fussball')).toBe('Fuss-ball');
+    // Inflected forms, and points after the ß keep their place in the word.
+    const strasse = createHyphenator({ language: 'de-CH', exceptions: ['Stra-ßen=bahn'] });
+    expect(safe(strasse, 'Strassenbahnen')).toBe('Stra-ssen-bahnen');
+    expect(safe(strasse, 'Straßenbahnen')).toBe('Stra-ßen-bahnen');
+    // A point between the two s of "Stras-sen" has no place in the ß spelling: dropped, never moved.
+    const strassen = createHyphenator({ language: 'de-CH', exceptions: ['Stras-sen=bahn'] });
+    expect(safe(strassen, 'Strassenbahn')).toBe('Stras-sen-bahn');
+    expect(safe(strassen, 'Straßenbahn')).toBe('Straßen-bahn');
+    // Outside Swiss German nothing folds: "Fuss=ball" says nothing about "Fußball".
+    const standard = createHyphenator({ language: 'de', exceptions: ['Fuss=ball'] });
+    expect(standard.classify('Fußball').some((p) => p.reasons.includes('exception list'))).toBe(false);
   });
 });
 
@@ -161,6 +196,10 @@ describe('audit fixes (2026-12-03)', () => {
   it('vetoes misleading English divisions in inflected forms', () => {
     expect(cls(us, 'reinstated', 4)).toBe('X');
     expect(cls(us, 'legends', 3) ?? 'X').toBe('X');
+    expect(cls(us, 'therapists', 3) ?? 'X').toBe('X');
+    expect(cls(gb, 'therapists', 3) ?? 'X').toBe('X');
+    expect(safe(us, 'therapists')).not.toContain('the-');
+    expect(safe(us, 'legends')).toBe('legends');
   });
   it('keeps a vetoed point vetoed where a German word splits into parts in more than one way', () => {
     expect(cls(de, 'Bergerfahrung', 6)).toBe('X');

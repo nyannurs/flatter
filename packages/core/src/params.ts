@@ -48,9 +48,9 @@ export interface Weights {
   /** Extra cost growing with the square of the tracking, at the maximum. */
   trackingSlope: number;
   /**
-   * Precise mode: cost of a line end missing its target, per (miss / band)². High on purpose (ADR-013):
-   * a whole band's miss costs as much as a hyphen before the last line, so edge precision ranks above
-   * the hyphen budget and Sinneinheiten, below correct hyphenation, alternation and the last-line rules.
+   * Precise mode: cost of a line end missing its target, linear per 0.4 em of miss beyond 0.02 pt (ADR-043):
+   * a 1 pt miss at 10 pt costs 100, about one German B hyphen, so edge precision ranks above the hyphen budget
+   * and Sinneinheiten, below correct hyphenation, alternation and the last-line rules. Shape ↔ Sense scales it.
    */
   edge: number;
   /** Precise mode: cost of tracking, per (tracking / max)²: prefer the least tracking that hits the edge. */
@@ -165,8 +165,6 @@ export interface FlatterSettings {
    * broken, even if the rhythm or the zone gives way.
    */
   senseBalance?: number;
-  /** ε: steering margin added to the planned width (plan §3). */
-  epsilon?: number;
   phase?: Phase;
   /** Overrides phase. Used when the rhythm continues across paragraphs. */
   startRole?: Role;
@@ -202,7 +200,6 @@ export interface ResolvedParams {
   senseFirst: boolean;
   /** Per-line measures (see FlatterSettings.lineMeasures); undefined when every line has `measure`. */
   lineMeasures: readonly number[] | undefined;
-  epsilon: number;
   phase: Phase;
   startRole: Role | undefined;
   mode: Mode;
@@ -342,6 +339,12 @@ export function resolveParams(settings: FlatterSettings, items: readonly Item[] 
     throw new RangeError(`flatterzone + band (${flatterzone + band}) exceeds the measure (${measure})`);
   }
   const contrast = settings.contrast ?? flatterzone - band;
+  if (!Number.isFinite(contrast)) throw new RangeError(`contrast must be a number, got ${contrast}`);
+  // A non-number from the host (an unread indent) would pass every width comparison and plan nonsense as perfect.
+  const firstLineIndent = settings.firstLineIndent ?? 0;
+  if (!Number.isFinite(firstLineIndent)) throw new RangeError(`firstLineIndent must be a number, got ${firstLineIndent}`);
+  const maxConsecutiveHyphens = settings.maxConsecutiveHyphens ?? 2;
+  if (!(Number.isInteger(maxConsecutiveHyphens) && maxConsecutiveHyphens >= 0)) throw new RangeError(`maxConsecutiveHyphens must be a whole number, got ${maxConsecutiveHyphens}`);
   const variation = settings.variation ?? 0;
   if (variation < 0 || variation > 1) throw new RangeError(`variation must be within 0…1, got ${variation}`);
   const widthFactor = Math.min(2, Math.max(0.6, charsPerLine / 60));
@@ -368,16 +371,15 @@ export function resolveParams(settings: FlatterSettings, items: readonly Item[] 
     flatterzone,
     band,
     contrast,
-    firstLineIndent: settings.firstLineIndent ?? 0,
+    firstLineIndent,
     lineMeasures: lineMeasuresOf(settings.lineMeasures, measure),
     style: settings.style ?? 'aesthetic',
     senseFirst: (settings.senseBalance ?? 0.5) >= 1,
-    epsilon: settings.epsilon ?? 0.15,
     phase: settings.phase ?? 'long',
     startRole: settings.startRole,
     mode: settings.mode ?? 'strict',
     hyphenation: settings.hyphenation ?? 'safe',
-    maxConsecutiveHyphens: settings.maxConsecutiveHyphens ?? 2,
+    maxConsecutiveHyphens,
     hyphenCountsTowardWidth: settings.hyphenCountsTowardWidth ?? true,
     variation,
     variationSeed: settings.variationSeed ?? 1,

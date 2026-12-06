@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { parseNotation } from '../src/index.ts';
+import { parseNotation } from '../src/lists.ts';
 
 export interface CorpusEntry {
   word: string;

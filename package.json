@@ -17,7 +17,7 @@
     "package": "node packages/panel/package.mjs"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.18"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",

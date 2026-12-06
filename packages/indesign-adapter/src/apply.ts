@@ -3,7 +3,7 @@
  * widths, columns). What the plan writes into the text (fixed breaks, tracking, scale) comes from bakeList; dom.ts
  * writes it and reads the lines back.
  */
-import { opposite, solveParagraph, type FlatterSettings, type HyphenClass, type Item, type Plan, type Role } from '@flatter/core';
+import { defaultFlatterzone, estimateCharsPerLine, opposite, solveParagraph, type FlatterSettings, type HyphenClass, type Item, type Plan, type Role } from '@flatter/core';
 import { createHyphenator, createSenseRule, type Hyphenator, type HyphenLanguage } from '@flatter/hyphenation';
 import { textArea, type LineSlot } from './geometry.ts';
 import { itemsFromMeasured, mergePoints, type MeasuredParagraph } from './items.ts';
@@ -52,7 +52,7 @@ export interface ParagraphResult {
   /** The first line InDesign did not set as planned, for diagnosis. */
   mismatch?: {
     line: number;
-    planned: { lastVisible: number; hyphen: boolean; steerWidth: number; text: string };
+    planned: { lastVisible: number; hyphen: boolean; width: number; text: string };
     got?: { lastVisible: number; hyphenated: boolean; width: number; text: string };
     slotGot?: LineSlot;
   };
@@ -68,7 +68,7 @@ export interface ApplyResult {
   spacedLines: number;
   /** Lines whose glyphs are scaled (2026-12-02). */
   scaledLines: number;
-  /** Planned lines that fall outside the frames (overset); they cannot be steered. */
+  /** Planned lines that fall outside the frames (overset); they cannot be compared with the read-back. */
   oversetLines: number;
   /**
    * Long lower-case words with safe points of our own, and how many of them InDesign gave no point at
@@ -86,7 +86,7 @@ export function compatibilityAlarms(r: ApplyResult): string[] {
   const out: string[] = [];
   if (steeringFailed(r)) {
     const { planned, asPlanned } = supportedLines(r);
-    out.push(`InDesign did not follow Flatter's line steering: only ${asPlanned} of ${planned} visible lines were set as planned (normally all of them). If the text or its formatting was just edited, press Preview again and see whether this goes away.`);
+    out.push(`InDesign did not set the lines as planned: only ${asPlanned} of ${planned} visible lines were set as planned (normally all of them). If the text or its formatting was just edited, press Preview again and see whether this goes away.`);
   }
   const { checked, empty } = r.probeCheck;
   if (checked >= 10 && empty / checked >= 0.8) {
@@ -104,7 +104,10 @@ function supportedLines(r: ApplyResult): { planned: number; asPlanned: number } 
   return { planned: ok.reduce((s, p) => s + p.visibleLines, 0), asPlanned: ok.reduce((s, p) => s + Math.min(p.linesAsPlanned, p.visibleLines), 0) };
 }
 
-/** Most visible lines not set as steered (at least 10, unsupported content left out): stale measurements or a broken InDesign. */
+/**
+ * Most visible lines not set as planned (at least 10, unsupported content left out): stale measurements or a broken
+ * InDesign. The name dates from the teeth steering (removed in 0.9.5, ADR-064) and stays: the panel and tests use it.
+ */
 export function steeringFailed(r: ApplyResult): boolean {
   const { planned, asPlanned } = supportedLines(r);
   return planned >= 10 && asPlanned / planned < 0.7;
@@ -140,6 +143,8 @@ interface Working {
   measured: MeasuredParagraph;
   items: Item[];
   plan: Plan;
+  /** The paragraph's word-space width (spaceWidthOf), computed once: it never changes between solves (2026-12-06). */
+  spaceWidth: number;
   /** Per-line measures the plan was made with (frames of different widths), or undefined. */
   widths?: number[] | undefined;
   /** Hyphenation points at lines that will end a column or frame (not hyphenated there), as item indices. */
@@ -193,11 +198,11 @@ export class FlatterSession {
   addParagraphs(list: readonly ParagraphData[]): void {
     const settings = this.settings;
     for (const data of list) {
+      const text = data.chars.join('');
       // Only spaces or line breaks: nothing to rag (and no line to compare).
-      if (!/\S/u.test(data.chars.join(''))) continue;
+      if (!/\S/u.test(text)) continue;
       const lang = hyphenLanguage(data.language);
       const h = this.hyphenator(lang);
-      const text = data.chars.join('');
       // Words by their own language (2026-11-02): a word set in English inside a German paragraph is hyphenated by
       // the English rules and probed with InDesign's English dictionary; a word in [No Language] or in more than one
       // language is not hyphenated (InDesign does not hyphenate the former; the latter it hyphenates unpredictably).
@@ -253,14 +258,14 @@ export class FlatterSession {
         hardBreaks: (c) => probed?.get(c),
         ...(sense ? { breakCost: createSenseRule(lang) } : {}),
       });
-      this.work.push({ data, measured, items: measured.items, plan: undefined as unknown as Plan });
+      this.work.push({ data, measured, items: measured.items, plan: undefined as unknown as Plan, spaceWidth: spaceWidthOf(data) });
     }
   }
 
   private readBack(): void {
     this.current = this.port.readLines();
-    // Steering can push the last lines out of the frame (or pull them back in): whether the story overflows is read
-    // with every read-back, not only before the first steering (2026-11-26).
+    // The written breaks can push the last lines out of the frame (or pull them back in): whether the story overflows
+    // is read with every read-back, not only before the first write (2026-11-26).
     this.overset = this.port.overset();
     this.byParagraph = new Map();
     for (const l of this.current) {
@@ -298,7 +303,7 @@ export class FlatterSession {
       const was = w.solvedWith;
       if (!was || was.settings !== settings || was.items !== w.items || was.key !== key) {
         w.widths = widths;
-        w.plan = solve(itemsFor(w), w.data, settings, startRole, widths);
+        w.plan = solve(itemsFor(w), w, settings, startRole, widths);
         w.solvedWith = { settings, items: w.items, key };
       }
       if (settings.continuous) nextRole = w.plan.lines.length ? opposite(w.plan.lines[w.plan.lines.length - 1]!.role) : nextRole;
@@ -309,7 +314,7 @@ export class FlatterSession {
    * InDesign does not hyphenate the last line of a column or frame when "Hyphenate Across Column" is off (Flatter's
    * setting). Such a planned hyphen used to come back refused one round at a time, and the line it moved shifted every
    * later line (a 3-column story of 8 pages took 7 rounds, 2026-11-18). With the predicted line positions, plan those
-   * lines without a hyphen before steering. A few passes, since a paragraph planned again may move later lines.
+   * lines without a hyphen before anything is written. A few passes, since a paragraph planned again may move later lines.
    */
   private avoidColumnEndHyphens(): void {
     const byIndex = new Map(this.work.map((w) => [w.data.index, w] as const));
@@ -352,7 +357,7 @@ export class FlatterSession {
         const pen = w.items[lines[i]!.breakAt];
         breaks.push({ at, hyphen: !!lines[i]!.endsWithHyphen && pen?.type === 'penalty' && pen.width > 0 });
       }
-      return { index: w.data.index, spans: trackingSpans(w, lines), scale: scaleSpans(w, lines), breaks };
+      return { index: w.data.index, spans: trackingSpans(w), scale: scaleSpans(w), breaks };
     });
   }
 
@@ -391,7 +396,7 @@ export class FlatterSession {
         const last = plannedLastVisible(w, line);
         r.mismatch = {
           line: bad,
-          planned: { lastVisible: last, hyphen: line.endsWithHyphen, steerWidth: line.steerWidth, text: textOf(last - 20, last) },
+          planned: { lastVisible: last, hyphen: line.endsWithHyphen, width: line.inkWidth, text: textOf(last - 20, last) },
           ...(g ? { got: { lastVisible: g.lastVisible, hyphenated: g.hyphenated, width: w.data.advances.slice(lineStart(bad), g.lastVisible + 1).reduce((s2, x) => s2 + x, 0), text: textOf(g.lastVisible - 20, g.lastVisible) } } : {}),
           ...(g ? { slotGot: g.slot } : {}),
         };
@@ -459,23 +464,28 @@ export const BAND_MAX_SHARE = 0.9;
 
 /**
  * The Flatterzone and band in points for one paragraph: from ems of its type size (the panel since 2026-12-06), from
- * shares of its measure (stored settings before), or as given. Undefined: the solver's defaults.
+ * shares of its measure (stored settings before), or as given. Undefined: the solver's defaults. A band in ems with no
+ * zone setting is clamped against the zone the solver will use by default (2026-12-06: a wide band alone made
+ * solveParagraph throw); `charsPerLine` picks the narrow-column default (defaultFlatterzone) when given.
  */
-export function zoneAndBand(settings: ApplySettings, measure: number, size: number): { flatterzone?: number; band?: number } {
+export function zoneAndBand(settings: ApplySettings, measure: number, size: number, charsPerLine?: number): { flatterzone?: number; band?: number } {
   let flatterzone = settings.flatterzone;
   if (settings.zoneEm !== undefined && size > 0) flatterzone = Math.min(settings.zoneEm * size, ZONE_MAX_SHARE * measure);
   else if (settings.zoneShare !== undefined) flatterzone = settings.zoneShare * measure;
   let band = settings.band;
   if (settings.bandEm !== undefined && size > 0) band = settings.bandEm * size;
   else if (settings.bandShare !== undefined && flatterzone !== undefined) band = settings.bandShare * flatterzone;
-  if (band !== undefined && flatterzone !== undefined && (settings.zoneEm !== undefined || settings.bandEm !== undefined)) band = Math.min(band, BAND_MAX_SHARE * flatterzone);
+  if (band !== undefined && (settings.zoneEm !== undefined || settings.bandEm !== undefined)) band = Math.min(band, BAND_MAX_SHARE * (flatterzone ?? defaultFlatterzone(measure, charsPerLine)));
   return { ...(flatterzone !== undefined ? { flatterzone } : {}), ...(band !== undefined ? { band } : {}) };
 }
 
-function solve(items: Item[], data: ParagraphData, settings: ApplySettings, startRole: Role | undefined, widths?: readonly number[]): Plan {
+function solve(items: Item[], w: Pick<Working, 'data' | 'spaceWidth'>, settings: ApplySettings, startRole: Role | undefined, widths?: readonly number[]): Plan {
+  const { data, spaceWidth } = w;
   const lang = hyphenLanguage(data.language);
   const { continuous: _c, sense: _s, zoneEm, bandEm, zoneShare, bandShare, wordSpaceShare, wordSpaceMinShare, ...rest } = settings;
-  const { flatterzone, band } = zoneAndBand(settings, data.measure, data.size);
+  // The solver's own default zone depends on the characters per line (W/7 in a narrow column), so the band is clamped
+  // against the default this paragraph would get.
+  const { flatterzone, band } = zoneAndBand(settings, data.measure, data.size, rest.charsPerLine ?? estimateCharsPerLine(items, data.measure));
   return solveParagraph(items, {
     ...rest,
     ...(flatterzone !== undefined ? { flatterzone } : {}),
@@ -492,8 +502,8 @@ function solve(items: Item[], data: ParagraphData, settings: ApplySettings, star
             emSize: rest.tracking.emSize ?? data.size,
             ...(wordSpaceShare !== undefined && rest.tracking.mode === 'precise'
               ? {
-                  wordSpaceMax: (wordSpaceShare * spaceWidthOf(data) * 1000) / data.size,
-                  wordSpaceMin: ((wordSpaceMinShare ?? wordSpaceShare) * spaceWidthOf(data) * 1000) / data.size,
+                  wordSpaceMax: (wordSpaceShare * spaceWidth * 1000) / data.size,
+                  wordSpaceMin: ((wordSpaceMinShare ?? wordSpaceShare) * spaceWidth * 1000) / data.size,
                 }
               : {}),
             // Glyph scaling waits while a slider moves, like word spaces; a paragraph whose scale the designer varied
@@ -525,32 +535,32 @@ export function spaceWidthOf(data: ParagraphData): number {
  * then the first character of each word space inside the line with the line's word-space tracking on top
  * (ADR-015). Later spans override earlier ones.
  */
-function trackingSpans(w: Working, slots: readonly unknown[]): TrackingSpan[] {
+function trackingSpans(w: Working): TrackingSpan[] {
   const spans: TrackingSpan[] = [];
-  w.plan.lines.forEach((l, i) => {
-    if (slots[i] === undefined || (l.tracking === 0 && l.wordSpace === 0) || l.endItem <= l.startItem) return;
+  for (const l of w.plan.lines) {
+    if ((l.tracking === 0 && l.wordSpace === 0) || l.endItem <= l.startItem) continue;
     const from = w.measured.charRange[l.startItem]![0];
     const to = w.measured.charRange[l.endItem - 1]![1] - 1;
     if (l.tracking !== 0 && to > from) spans.push({ from, to, units: l.tracking });
-    if (l.wordSpace === 0) return;
+    if (l.wordSpace === 0) continue;
     for (let k = l.startItem; k < l.endItem; k++) {
       if (w.items[k]!.type !== 'glue') continue;
       const c = w.measured.charRange[k]![0];
       spans.push({ from: c, to: c + 1, units: l.tracking + l.wordSpace });
     }
-  });
+  }
   return spans;
 }
 
 /** Character spans of the lines the plan scales: the whole line, every glyph included (units: percent). */
-function scaleSpans(w: Working, slots: readonly unknown[]): TrackingSpan[] {
+function scaleSpans(w: Working): TrackingSpan[] {
   const spans: TrackingSpan[] = [];
-  w.plan.lines.forEach((l, i) => {
-    if (slots[i] === undefined || !l.glyphScale || l.endItem <= l.startItem) return;
+  for (const l of w.plan.lines) {
+    if (!l.glyphScale || l.endItem <= l.startItem) continue;
     const from = w.measured.charRange[l.startItem]![0];
     const to = w.measured.charRange[l.endItem - 1]![1];
     if (to > from) spans.push({ from, to, units: l.glyphScale });
-  });
+  }
   return spans;
 }
 
@@ -585,7 +595,7 @@ function matches(w: Working, line: Plan['lines'][number], got: ReadLine | undefi
 }
 
 function firstMismatch(w: Working, got: readonly ReadLine[], overset = false): number {
-  // In an overset story the lines after the last visible one cannot be compared (or steered).
+  // In an overset story the lines after the last visible one cannot be compared (they have no read-back).
   const n = overset ? Math.min(got.length, w.plan.lines.length) : w.plan.lines.length;
   if (overset) {
     for (let k = 0; k < n; k++) if (!matches(w, w.plan.lines[k]!, got[k])) return k;

@@ -48,7 +48,9 @@ export interface Hyphenator {
 }
 
 const VOWEL = /^[aeiouäöüy]$/i;
+// Letters only: NFD input (base letter plus combining mark, \p{M}) gets no points on purpose; the adapter hands over NFC text.
 const LETTERS_ONLY = /^\p{L}+$/u;
+// All indices are UTF-16 positions in the word (word[index]), as the adapter maps them (items.ts letterCore).
 
 export function createHyphenator(opts: HyphenatorOptions): Hyphenator {
   const lang = opts.language;
@@ -67,15 +69,17 @@ export function createHyphenator(opts: HyphenatorOptions): Hyphenator {
         ? usPatterns
         : gbPatterns);
 
+  // Lists are keyed and indexed in the folded spelling (lower case; ss for ß in de-CH), so "Fuß=ball" and "Fuss=ball"
+  // both match "Fussball" and "Fußball"; lookups map the indices back into the word being classified.
   const exceptions = new Map<string, ParsedNotation>();
   for (const e of [...EXCEPTIONS[german ? 'de' : lang === 'en-GB' ? 'en-GB' : 'en-US'], ...(opts.exceptions ?? [])]) {
-    const parsed = parseNotation(e);
-    exceptions.set(normalise(parsed.word, lang), parsed);
+    const parsed = toKeyCoordinates(parseNotation(e), lang);
+    exceptions.set(parsed.word, parsed);
   }
   const ambiguous = new Map<string, ParsedNotation[]>();
   for (const readings of AMBIGUOUS[family]) {
-    const parsed = readings.map(parseNotation);
-    ambiguous.set(normalise(parsed[0]!.word, lang), parsed);
+    const parsed = readings.map((r) => toKeyCoordinates(parseNotation(r), lang));
+    ambiguous.set(parsed[0]!.word, parsed);
   }
   const cache = new Map<string, ClassifiedPoint[]>();
 
@@ -95,7 +99,7 @@ export function createHyphenator(opts: HyphenatorOptions): Hyphenator {
     if (!LETTERS_ONLY.test(word)) return vetoAll('not a word of letters only');
     // Plan §5.1: camelCase identifiers and words in capitals (abbreviations) get no points of our own.
     if (neverHyphenateToken(word)) return vetoAll('never hyphenated (abbreviation, identifier)');
-    const key = normalise(word, lang);
+    const { key, toWord, lengthInWord } = fold(word, lang);
     const n = word.length;
     const points = new Map<number, ClassifiedPoint>();
     const get = (index: number) => {
@@ -113,9 +117,12 @@ export function createHyphenator(opts: HyphenatorOptions): Hyphenator {
     };
 
     // Listed words also match their inflected forms (Urinstinkte, Druckerzeugnisse, Wachstuben).
-    const listed = <T,>(map: Map<string, T>) => lookupInflected(map, key, german ? DE_ENDINGS : EN_ENDINGS);
+    const listed = <T,>(map: Map<string, T>) => {
+      const hit = lookupInflected(map, key, german ? DE_ENDINGS : EN_ENDINGS);
+      return hit && { value: hit.value, length: lengthInWord(hit.length) };
+    };
     const exceptionHit = listed(exceptions);
-    const exception = exceptionHit?.value;
+    const exception = exceptionHit && inWordCoordinates(exceptionHit.value, toWord);
     const auth = authority.points(word);
     const opin = opinion.points(word);
     let joints: number[] = [];
@@ -178,11 +185,11 @@ export function createHyphenator(opts: HyphenatorOptions): Hyphenator {
     } else {
       const readingsHit = listed(ambiguous);
       if (readingsHit) {
-        const readings = readingsHit.value;
+        const readings = readingsHit.value.map((r) => inWordCoordinates(r, toWord));
         const len = readingsHit.length;
         const shared = readings.map((r) => new Set(r.points)).reduce((acc, s) => new Set([...acc].filter((x) => s.has(x))));
         const anyJoint = new Set(readings.flatMap((r) => r.joints));
-        const forms = readings.map((r) => render(r.word, r.points)).join(' / ');
+        const forms = readingsHit.value.map((r) => render(r.word, r.points)).join(' / ');
         for (const p of points.values()) {
           if (p.quality === 'X' || p.index >= len) continue;
           // Only points every reading shares, and that are a joint in none of them, stay neutral.
@@ -196,10 +203,10 @@ export function createHyphenator(opts: HyphenatorOptions): Hyphenator {
     }
 
     // Hard rules: never relaxed, independent of any dictionary.
-    const misleading = german ? undefined : lookupInflected(MISLEADING, key, EN_ENDINGS);
+    const misleading = german ? undefined : mapIndices(lookupInflected(MISLEADING, key, EN_ENDINGS)?.value ?? [], toWord);
     for (const p of [...points.values()]) {
       const i = p.index;
-      if ([...word].length < minWordLength) veto(i, `word shorter than ${minWordLength} letters`);
+      if (n < minWordLength) veto(i, `word shorter than ${minWordLength} letters`);
       if (i < minBefore || n - i < minAfter) veto(i, `fewer than ${minBefore} letters before or ${minAfter} after the hyphen`);
       if (german) {
         const pair = word.slice(i - 1, i + 1).toLowerCase();
@@ -213,7 +220,7 @@ export function createHyphenator(opts: HyphenatorOptions): Hyphenator {
       } else {
         // Inflected forms too (reinstated, legends); own entries only: words like "constructor" would otherwise find
         // Object.prototype members (crashed Apply).
-        if (misleading?.value.includes(i)) veto(i, 'misleading division');
+        if (misleading!.includes(i)) veto(i, 'misleading division');
         if (lang === 'en-GB' && !exception && p.quality !== 'X') {
           const inside = britishWholeParts(word).find(([a, b]) => i > a && i < b);
           if (inside) {
@@ -238,9 +245,55 @@ export function createHyphenator(opts: HyphenatorOptions): Hyphenator {
 
 const MISLEADING = new Map(Object.entries(MISLEADING_EN));
 
-function normalise(word: string, lang: HyphenLanguage): string {
-  const lower = word.toLowerCase();
-  return lang === 'de-CH' ? lower.replace(/ß/g, 'ss') : lower;
+/** The folded spelling of one character: lower case, and ss for ß in Swiss German (no ß there). */
+function foldChar(ch: string, lang: HyphenLanguage): string {
+  const lower = ch.toLowerCase();
+  return lang === 'de-CH' && lower === 'ß' ? 'ss' : lower;
+}
+
+interface Folded {
+  key: string;
+  /** The index in the word for index k in the key; undefined inside a lengthened character (between the ss of a ß). */
+  toWord: (keyIndex: number) => number | undefined;
+  /** The same for a length: a key length inside a lengthened character counts the whole character. */
+  lengthInWord: (keyLength: number) => number;
+}
+
+/** The lookup key of a word and the way back (folding can lengthen the word: ß → ss, İ → i̇). */
+function fold(word: string, lang: HyphenLanguage): Folded {
+  let key = '';
+  const starts: number[] = []; // key index where each character of the word starts
+  for (let i = 0; i < word.length; i++) {
+    starts.push(key.length);
+    key += foldChar(word[i]!, lang);
+  }
+  if (key.length === word.length) return { key, toWord: (k) => k, lengthInWord: (k) => k };
+  return {
+    key,
+    toWord: (k) => (k === key.length ? word.length : starts.indexOf(k) >= 0 ? starts.indexOf(k) : undefined),
+    lengthInWord: (k) => starts.filter((s) => s < k).length,
+  };
+}
+
+/** A list entry rewritten in the folded spelling, with its indices moved along. */
+function toKeyCoordinates(entry: ParsedNotation, lang: HyphenLanguage): ParsedNotation {
+  let word = '';
+  const toKey: number[] = []; // key index for each index in the entry's word
+  for (let i = 0; i < entry.word.length; i++) {
+    toKey.push(word.length);
+    word += foldChar(entry.word[i]!, lang);
+  }
+  toKey.push(word.length);
+  return { word, points: entry.points.map((p) => toKey[p]!), joints: entry.joints.map((p) => toKey[p]!), never: entry.never };
+}
+
+/** A list entry (in key coordinates) with its indices mapped into the word being classified; points with no place there are dropped. */
+function inWordCoordinates(entry: ParsedNotation, toWord: Folded['toWord']): ParsedNotation {
+  return { ...entry, points: mapIndices(entry.points, toWord), joints: mapIndices(entry.joints, toWord) };
+}
+
+function mapIndices(indices: readonly number[], toWord: Folded['toWord']): number[] {
+  return indices.map(toWord).filter((i): i is number => i !== undefined);
 }
 
 /** Word with hyphens at the given points, for messages and the review list. */

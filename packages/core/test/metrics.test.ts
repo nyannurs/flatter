@@ -34,8 +34,6 @@ describe('ParagraphMetrics', () => {
     expect(metrics(x, 'normal').candidates).toEqual([3]);
     expect(metrics(c, 'safe').candidates).toEqual([3]);
     expect(metrics(c, 'normal').candidates).toEqual([1, 3]);
-    // The composer could still take them, so steering must account for them.
-    expect(metrics(x).potential).toEqual([1, 3]);
   });
 
   it('does not break at non-breaking spaces', () => {
@@ -45,13 +43,6 @@ describe('ParagraphMetrics', () => {
       { type: 'box', width: 10 },
     ];
     expect(metrics(it).candidates).toEqual([3]);
-  });
-
-  it('reports the width of the next possible break for steering', () => {
-    const m = metrics(items);
-    // After "ab", the next potential break is the hyphen in "cde-".
-    expect(m.nextInk(-1, 1)).toBe(10 + 2.5 + 15 + 3);
-    expect(m.nextInk(-1, 7)).toBe(Infinity);
   });
 
   it('renders line text with a hyphen', () => {

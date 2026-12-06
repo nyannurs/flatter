@@ -1,6 +1,5 @@
 /**
- * Paragraph settings the plugin needs (plan §5.5, §7.1 and the Phase 0
- * amendments in docs/spike-results.md). Pure description and comparison;
+ * Paragraph settings the plugin needs. Pure description and comparison;
  * reading and writing them happens in dom.ts.
  */
 import { localeOf } from './languages.ts';
@@ -16,7 +15,7 @@ export interface RequiredSetting {
   fix: (language: string) => SettingValue;
   /** Why the plugin needs it, shown in the "Fix settings" diff. */
   reason: string;
-  /** Steering cannot work without it. Otherwise it only affects quality. */
+  /** Flatter's lines cannot be set as planned without it. Otherwise it only affects quality. */
   required: boolean;
 }
 
@@ -48,15 +47,18 @@ export const REQUIRED_SETTINGS: readonly RequiredSetting[] = [
   { attribute: 'hyphenateWordsLongerThan', expected: (v) => Number(v) >= 5, fix: () => 5, reason: 'Hyphenate only words of 6 letters or more.', required: false },
   { attribute: 'hyphenateCapitalizedWords', expected: (v, lang) => v === isGerman(lang), fix: (lang) => isGerman(lang), reason: 'German nouns are capitalised and must hyphenate; English capitals are usually names.', required: false },
   { attribute: 'providerHyphenationStyle', expected: (v, lang) => !isGerman(lang) || v === 'HYPH_PREFERRED_AESTHETIC', fix: () => 'HYPH_PREFERRED_AESTHETIC', reason: 'Duden "All" allows divisions like Urins-tinkt; Preferred Aesthetic breaks at word joints (spike S3, ADR-002).', required: false },
-  { attribute: 'leading', expected: (v) => typeof v === 'number', fix: () => FIXED_FROM_AUTO, reason: 'Teeth are placed by baseline; auto leading moves baselines when breaks change. Fix settings sets the value auto leading gives now.', required: false },
+  { attribute: 'leading', expected: (v) => typeof v === 'number', fix: () => FIXED_FROM_AUTO, reason: 'Line positions are predicted from the leading; auto leading moves baselines when breaks change. Fix settings sets the value auto leading gives now.', required: false },
 ];
 
+/**
+ * One paragraph attribute that differs from what Flatter needs. The reason lives on the RequiredSetting (nobody showed it
+ * per issue; dropped 2026-12-06); `required` is read by the spikes.
+ */
 export interface SettingIssue {
   paragraph: number;
   attribute: string;
   current: SettingValue;
   fix: SettingValue;
-  reason: string;
   required: boolean;
 }
 
@@ -74,7 +76,7 @@ export function keepsAlignment(justification: string): boolean {
 const RAGGED_ALIGNMENTS = new Set(['LEFT_ALIGN', 'RIGHT_ALIGN', 'TO_BINDING_SIDE', 'AWAY_FROM_BINDING_SIDE']);
 
 /**
- * Whether a paragraph's rag (and Flatter's teeth and strips) is on the left of the line: right-aligned text, and text
+ * Whether a paragraph's rag is on the left of the line: right-aligned text, and text
  * aligned towards or away from the spine on the page side where that means right-aligned. `rightHand` is the
  * line's page: a right-hand page, or a single-sided one (its spine counts as being on the left).
  */
@@ -92,7 +94,7 @@ export function checkParagraph(paragraph: number, current: Record<string, Settin
     if (!(s.attribute in current)) continue;
     const v = current[s.attribute]!;
     const ok = typeof s.expected === 'function' ? s.expected(v, language) : v === s.expected;
-    if (!ok) out.push({ paragraph, attribute: s.attribute, current: v, fix: s.fix(language), reason: s.reason, required: s.required });
+    if (!ok) out.push({ paragraph, attribute: s.attribute, current: v, fix: s.fix(language), required: s.required });
   }
   return out;
 }

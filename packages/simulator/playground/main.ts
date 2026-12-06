@@ -161,7 +161,6 @@ function render(keepInfo = false): void {
   const items: string[] = [];
   shownResult.paragraphs.forEach(({ plan }, pi) => {
     for (const v of plan.violations) {
-      if (v.kind === 'tight-steering') continue;
       const where = v.line >= 0 ? `¶${pi + 1}, line ${v.line + 1}` : `¶${pi + 1}`;
       items.push(`<li class="sev-${v.severity}"><strong>${where}</strong>: ${esc(v.message)}</li>`);
     }

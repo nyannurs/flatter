@@ -8,9 +8,6 @@ describe('defaults from plan §2', () => {
     expect(defaultFlatterzone(300)).toBeCloseTo(60);
   });
 
-  it('clamps the slider to W/12 … W/4', () => {
-  });
-
   it('labels small Flatterzones as Rauhsatz', () => {
     expect(modeLabel(20, 300)).toBe('Rauhsatz');
     expect(modeLabel(30, 300)).toBe('Flattersatz');

@@ -80,6 +80,15 @@ describe('alignPrints with repeated fingerprints', () => {
     const map = alignPrints(['A', '* * *', 'B', '* * *', 'C'], ['* * *', 'B', '* * *', 'C']);
     expect([...map.entries()]).toEqual([[1, 0], [2, 1], [3, 2], [4, 3]]);
   });
+
+  it('gives up quickly on a story whose paragraphs are all new (2026-12-06)', () => {
+    // 1,000 stored and 1,000 current fingerprints with nothing in common: 127 ms when every pair of offsets was tried.
+    const prints = (p: string) => Array.from({ length: 1000 }, (_, k) => paragraphPrint(`${p} paragraph number ${k} of the story`));
+    const start = performance.now();
+    const map = alignPrints(prints('Old'), prints('New'));
+    expect(performance.now() - start).toBeLessThan(50);
+    expect(map.size).toBe(0);
+  });
 });
 
 describe('live typing (ADR-044)', () => {
@@ -147,6 +156,17 @@ describe('live typing (ADR-044)', () => {
   it('treats every paragraph of a story frozen whole as Flatter\'s', () => {
     expect(ownedScope({ frozen: { at: '' }, originals: {} }, { from: 7, to: 8 }, 8)).toEqual([{ from: 7, to: 7 }]);
   });
+
+  it('writes no empty list into a record that has none (2026-12-06)', () => {
+    // Neither frozen nor a list of set paragraphs (a record with originals only): a Return owns nothing and saves nothing.
+    const rec: { originals: Record<string, Record<string, unknown>>; set?: Record<string, number> } = { originals: { '2': { hyphenation: true } } };
+    expect(ownedScope(rec, { from: 2, to: 3, added: 1 }, 10, new Set([0, 1, 2, 4, 5, 6, 7, 8, 9]))).toBeUndefined();
+    expect('set' in rec).toBe(false);
+    // With a list, a new paragraph away from every set one leaves the list as it was.
+    const far = { set: { '7': 1 } as Record<string, number>, originals: {} };
+    expect(ownedScope(far, { from: 2, to: 3, added: 1 }, 10, new Set([0, 1, 2, 4, 5, 6, 7, 8, 9]))).toBeUndefined();
+    expect(Object.keys(far.set)).toEqual(['7']);
+  });
 });
 
 describe('paragraphs an edit changed (noticed late)', () => {
@@ -156,5 +176,17 @@ describe('paragraphs an edit changed (noticed late)', () => {
     expect(changedParagraphs([0, 10, 30], 60, [0, 10, 18, 31], 61)).toEqual({ from: 1, to: 2 });
     expect(changedParagraphs([0, 10, 30], 60, [0, 10], 45)).toEqual({ from: 1, to: 1 });
     expect(changedParagraphs([0, 10, 30], 60, [0, 10, 30], 60)).toBeUndefined();
+  });
+
+  it('places edits in the first and the last paragraph, a deleted last paragraph, a new empty one and two edits', () => {
+    // Three letters typed into the first paragraph; five into the last.
+    expect(changedParagraphs([0, 10, 30], 60, [0, 13, 33], 63)).toEqual({ from: 0, to: 0 });
+    expect(changedParagraphs([0, 10, 30], 60, [0, 10, 30], 65)).toEqual({ from: 2, to: 2 });
+    // The last paragraph deleted with the return before it: the one before is now the last and has changed.
+    expect(changedParagraphs([0, 10, 30], 60, [0, 10], 30)).toEqual({ from: 1, to: 1 });
+    // A Return at the end of the middle paragraph adds an empty paragraph (its return only).
+    expect(changedParagraphs([0, 10, 30], 60, [0, 10, 30, 31], 61)).toEqual({ from: 2, to: 2 });
+    // Edits in the first and the last paragraph at once: everything between counts as changed.
+    expect(changedParagraphs([0, 10, 30], 60, [0, 12, 32], 65)).toEqual({ from: 0, to: 2 });
   });
 });

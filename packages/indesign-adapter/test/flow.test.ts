@@ -19,7 +19,7 @@ function readBack(counts: number[], perColumn: number): ReadLine[] {
     for (let line = 0; line < n; line++, k++) {
       const column = Math.floor(k / perColumn);
       const x = column * 110;
-      const slot: LineSlot = { page: 0, baseline: 13 * ((k % perColumn) + 1), startX: x, columnLeft: x, columnRight: x + 100, gutter: 10, size: 10, limit: 13 * perColumn + 3, column, columnBounds: [x, x + 100] };
+      const slot: LineSlot = { page: 0, baseline: 13 * ((k % perColumn) + 1), startX: x, columnLeft: x, columnRight: x + 100, size: 10, limit: 13 * perColumn + 3, column, columnBounds: [x, x + 100] };
       out.push({ paragraph, line, lastVisible: 0, hyphenated: false, slot });
     }
   });

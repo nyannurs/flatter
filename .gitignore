@@ -30,11 +30,11 @@ packages/simulator/out/
 # Local InDesign test documents (kept out of version control)
 /InDesign Test File/
 
-# Built UXP spike scripts
-tools/indesign/spikes/dist/
+# Built local scripts
+tools/
 
 # Built panel bundle
 packages/panel/plugin/index.js
 
-# Local UXP plugin session (tools/indesign/uxp-load.mjs)
+# Local UXP plugin session
 packages/panel/.uxp-session.json

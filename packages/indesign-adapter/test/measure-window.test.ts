@@ -28,4 +28,35 @@ describe('measuring only what typing changed', () => {
     expect(measureWindow(chars(before), chars(before))).toBeUndefined();
     expect(measureWindow(chars('kurz'), chars('ganz anders als vorher, ein neuer Absatz'))).toBeUndefined();
   });
+
+  it('measures a window for an edit of spaces only: one added, one deleted from a run', () => {
+    const doubled = before.replace('nicht von', 'nicht  von');
+    for (const [a, b] of [[before, doubled], [doubled, before], [before + ' ' + before, before + '  ' + before]] as const) {
+      const w = measureWindow(chars(a), chars(b))!;
+      expect(w, b).toBeDefined();
+      expect(b.slice(w.from, w.use), b).toMatch(/\S/);
+      expect(spliceWidths(widths(a), w, widths(b).slice(w.from, w.to)), b).toEqual(widths(b));
+    }
+  });
+
+  it('measures the whole paragraph again after edits in two places far apart', () => {
+    // The changed stretch runs from the first edit to the second: more than half the paragraph.
+    const after = before.replace('Ein', 'Kein').replace('Wort', 'Wörter');
+    expect(measureWindow(chars(before), chars(after))).toBeUndefined();
+    // Two edits close together still give one window.
+    const close = before.replace('nicht von selbst', 'niemals von sich');
+    const w = measureWindow(chars(before), chars(close))!;
+    expect(close.slice(w.from, w.use)).toBe('entsteht niemals von sich und');
+    expect(spliceWidths(widths(before), w, widths(close).slice(w.from, w.to))).toEqual(widths(close));
+  });
+
+  it('copes with a paragraph that shrank: a few words cut at the end, or down to a stub', () => {
+    const cut = before.replace(' bei jedem einzelnen Wort', '');
+    const w = measureWindow(chars(before), chars(cut))!;
+    expect(w).toBeDefined();
+    expect(w.to).toBe(chars(cut).length);
+    expect(spliceWidths(widths(before), w, widths(cut).slice(w.from, w.to))).toEqual(widths(cut));
+    // Shrunk to a stub shorter than the window: the whole (short) paragraph is measured.
+    expect(measureWindow(chars(before), chars('Ein guter'))).toBeUndefined();
+  });
 });

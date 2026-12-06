@@ -75,15 +75,15 @@ strauß streich streifen streit strich strom stube stück stufe stuhl stunde stu
 suppe tabelle tafel tag tal tank tanne tante tanz tasche tasse tat tau taube teich teig teil teller
 tempel teppich text theater tier tinte tisch titel tochter tod ton topf tor torte tracht trank traum
 treppe tritt trommel trost tuch tür turm tube uhr ufer umwelt unfall urlaub vater veilchen verb
-vers vieh vogel volk vorhang waage wache wachs wachs waffe wagen wahl wahr wald wall wand wange ware
+vers vieh vogel volk vorhang waage wache wachs waffe wagen wahl wahr wald wall wand wange ware
 wärme wasser watte wechsel weg weide wein weise weiß welle welt werk wert wesen wespe westen wetter
 wiese wild wille wind winkel winter wirt wissen witz woche wolke wolle wort wunde wunder wunsch würfel
 wurm wurst wurzel wüste zahl zahn zange zaun zeche zehe zeichen zeit zeile zelt zettel zeug ziege
 ziegel ziel zimmer zins zoll zone zucker zug zunge zwang zweck zweig zwerg zwiebel
-achtung deut stimm schreib setz such fahr bind ordn zeich zieh hol halt bring kenn lern les leit
-mach nehm sag schlaf sprech spring steh trag trenn wart wohn zahl zähl rechn red regier leist lös
-wirk zeig zieh bild erfahr arbeits
-flatter rhythmus treppe zeich rüch kaffee mühle rätsel mädchen konsonant vokal blumen deutsch kolumne
+achtung deut stimm setz such bind ordn zeich zieh hol bring kenn lern les leit
+mach nehm sag sprech spring steh trag trenn wart wohn zähl rechn red regier leist lös
+wirk zeig erfahr arbeits
+flatter rhythmus rüch rätsel mädchen konsonant vokal blumen deutsch
 donau gesell becken wach über gegen unter hinter neben wider zusammen durch
 wörter häuser bücher länder bilder lieder kleider felder völker männer wälder dächer
 irgend etwas wes des

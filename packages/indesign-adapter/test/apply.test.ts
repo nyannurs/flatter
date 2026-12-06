@@ -54,6 +54,17 @@ describe('planning against a greedy composer', () => {
     }
   });
 
+  it('plans from our own points alone when probing is unavailable (mergePoints without InDesign\'s list)', () => {
+    const fake = new FakeInDesign(DE, { measure: 240, accepts: ourSafe, probing: false });
+    const r = bakeOnFake(fake);
+    expect(r.linesAsPlanned).toBe(r.linesPlanned);
+    // The words were asked for, but InDesign had no answer: no probe check, no alarm.
+    expect(fake.probes.length).toBeGreaterThan(0);
+    expect(r.probeCheck).toEqual({ checked: 0, empty: 0 });
+    expect(compatibilityAlarms(r)).toEqual([]);
+    expect(plannedHyphens(r).length).toBeGreaterThan(0);
+  });
+
   it('never plans a point InDesign refuses when probing is available', () => {
     // The fake dictionary refuses every second of our points.
     const accepts = (w: string) => ourSafe(w).filter((_, i) => i % 2 === 1);
@@ -125,6 +136,19 @@ describe('typed hyphens InDesign will not break after', () => {
     const r = bakeOnFake(fake, {});
     expect(r.linesAsPlanned).toBe(r.linesPlanned);
     expect(r.paragraphs[0]!.plan.lines.some((l) => /(gesellschafts|schiffahrts)-$/.test(l.text))).toBe(false);
+  });
+});
+
+describe('paragraph indents', () => {
+  it('plans the lines narrower by the indents, the first line also by its own, and every line is set as planned', () => {
+    const fake = new FakeInDesign(DE, { measure: 260, accepts: ourSafe, leftIndent: 20, rightIndent: 10, firstLineIndent: 15 });
+    const r = bakeOnFake(fake);
+    expect(r.linesAsPlanned).toBe(r.linesPlanned);
+    for (const p of r.paragraphs) {
+      expect(p.plan.lines[0]!.indent).toBe(15);
+      expect(p.plan.lines.every((l) => l.available + l.indent === 230)).toBe(true);
+      expect(p.plan.lines.slice(1).every((l) => l.indent === 0)).toBe(true);
+    }
   });
 });
 

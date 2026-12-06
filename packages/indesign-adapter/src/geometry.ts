@@ -14,8 +14,6 @@ export interface LineSlot {
   columnRight: number;
   /** Left edge of that column (frames of different widths give lines different measures). */
   columnLeft?: number;
-  /** Space to the next column or object on the right. */
-  gutter: number;
   /** Font size of the line. */
   size: number;
   /** Lowest baseline that still fits in this frame or column; lines are never extrapolated past it. */
@@ -24,8 +22,6 @@ export interface LineSlot {
   column?: number;
   /** The column's [left, right] before text wrap narrowed it. */
   columnBounds?: [number, number];
-  /** The line's page is a right-hand or single-sided page (decides where text aligned to the spine is ragged). */
-  rightHand?: boolean;
 }
 
 /** A paragraph's indents and InDesign's "honour text indents with text wrap" (textPreferences). */

@@ -30,6 +30,16 @@ export function paragraphPrint(text: string): string {
  */
 export function alignPrints(stored: readonly string[], current: readonly string[]): Map<number, number> {
   const out = new Map<number, number>();
+  // Where each fingerprint occurs in the current list, ascending (2026-12-06): the resync looks candidates up here
+  // instead of trying every pair of offsets (1,000 unrelated paragraphs took 127 ms that way, since every paragraph
+  // tried 2 × 20,000 pairs; now a paragraph without a partner costs one lookup per stored offset).
+  const where = new Map<string, number[]>();
+  current.forEach((print, k) => {
+    if (print === '') return;
+    const list = where.get(print);
+    if (list) list.push(k);
+    else where.set(print, [k]);
+  });
   let i = 0;
   let j = 0;
   while (i < stored.length && j < current.length) {
@@ -40,35 +50,52 @@ export function alignPrints(stored: readonly string[], current: readonly string[
     // Resume at the nearest pair that is a real anchor: not an empty paragraph, and (when there is one) followed by a
     // matching pair too. Empty paragraphs and repeated lines ("* * *") matched by accident and gave a paragraph's
     // record to another one (2026-11-26). Without a confirmed pair, the nearest unconfirmed one is taken.
-    const anchor = (a: number, b: number, confirmed: boolean) => {
-      const x = stored[i + a];
-      if (x === undefined || x === '' || x !== current[j + b]) return false;
-      if (!confirmed) return true;
+    const confirms = (a: number, b: number) => {
       const nx = stored[i + a + 1];
       const ny = current[j + b + 1];
       return nx === undefined || ny === undefined || nx === ny;
     };
-    let found = false;
-    for (const confirmed of [true, false]) {
-      for (let d = 1; d <= RESYNC_WINDOW && !found; d++) {
-        for (let a = 0; a <= d; a++) {
-          const b = d - a;
-          if (anchor(a, b, confirmed)) {
-            i += a;
-            j += b;
-            found = true;
-            break;
-          }
+    // Nearest = fewest paragraphs skipped (a + b), ties to the smaller a (the order the pairs were tried in before).
+    const nearest = (confirmed: boolean): [number, number] | undefined => {
+      let best: [number, number] | undefined;
+      let bestD = Infinity;
+      for (let a = 0; a <= RESYNC_WINDOW && i + a < stored.length && a < bestD; a++) {
+        const list = where.get(stored[i + a]!);
+        if (!list) continue;
+        for (let k = firstAtLeast(list, j); k < list.length; k++) {
+          const b = list[k]! - j;
+          const d = a + b;
+          if (d > RESYNC_WINDOW || d >= bestD) break;
+          if (confirmed && !confirms(a, b)) continue;
+          bestD = d;
+          best = [a, b];
+          break;
         }
       }
-      if (found) break;
-    }
-    if (!found) {
+      return best;
+    };
+    const found = nearest(true) ?? nearest(false);
+    if (found) {
+      i += found[0];
+      j += found[1];
+    } else {
       i++;
       j++;
     }
   }
   return out;
+}
+
+/** Index of the first value >= x in an ascending list (its length when there is none). */
+function firstAtLeast(list: readonly number[], x: number): number {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid]! < x) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 /** Re-key a per-paragraph record by the mapping; entries of paragraphs not found are dropped and counted. */
@@ -141,22 +168,23 @@ export function ownedScope(
   const from = Math.max(0, edited.from);
   const to = Math.min(paragraphs - 1, edited.to);
   if (to < from) return undefined;
-  // A story frozen whole has no per-paragraph list: every paragraph is Flatter's.
-  const whole = !!state.frozen && !state.set;
   const owned: number[] = [];
   for (let p = from; p <= to; p++) {
     // Only for new paragraphs (a Return): typing or deleting in an unset paragraph next to a set one leaves it alone.
     const added = (edited.added ?? 0) > 0 && !matched?.has(p);
-    if (whole || state.frozen || state.set?.[String(p)]) {
+    // A frozen story is Flatter's throughout (it has no per-paragraph list); otherwise the list decides.
+    if (state.frozen || state.set?.[String(p)]) {
       owned.push(p);
       // A new paragraph of a story frozen whole needs its neighbour's record too (2026-12-03, the designer's test: a
       // Return after Apply to whole story left the second half with the old lines' tracking, measured wrong).
       if (added) inherit(state, p, hasRecord(state, p - 1) ? p - 1 : hasRecord(state, p + 1) ? p + 1 : undefined);
       continue;
     }
-    const set = (state.set ??= {});
-    const neighbour = !added ? undefined : set[String(p - 1)] ? p - 1 : set[String(p + 1)] ? p + 1 : undefined;
-    if (neighbour === undefined) continue;
+    // Only a record with a list can have a set neighbour; the list is written to only when one is found (2026-12-06:
+    // a record without one used to get an empty list saved for nothing).
+    const set = state.set;
+    const neighbour = !added || !set ? undefined : set[String(p - 1)] ? p - 1 : set[String(p + 1)] ? p + 1 : undefined;
+    if (neighbour === undefined || !set) continue;
     owned.push(p);
     set[String(p)] = 1;
     inherit(state, p, neighbour);

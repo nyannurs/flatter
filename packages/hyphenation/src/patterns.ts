@@ -1,6 +1,6 @@
 /**
  * Liang/TeX hyphenation patterns via the `hyphen` package (ISC).
- * Pattern licences (checked 2026-10-16, see docs/decisions.md ADR-008):
+ * Pattern licences (checked 2026-10-16):
  * de-1996 MIT (generated from the wortliste project), en-gb MIT, en-us
  * permissive notice (G. D. C. Kuiken). Keep the notices when bundling.
  */
@@ -21,15 +21,19 @@ function source(name: string, engine: { hyphenateSync(t: string, o?: { minWordLe
   return {
     name,
     points(word) {
-      let pts = cache.get(word);
+      // The engine lower-cases internally, so "Haus" and "haus" share one entry. Keep the original when lower-casing
+      // changes the length (\u0130 \u2192 i\u0307), or the indices would move.
+      const lower = word.toLowerCase();
+      const key = lower.length === word.length ? lower : word;
+      let pts = cache.get(key);
       if (!pts) {
         pts = [];
         let index = 0;
-        for (const ch of engine.hyphenateSync(word, { minWordLength: 1 })) {
+        for (const ch of engine.hyphenateSync(key, { minWordLength: 1 })) {
           if (ch === '\u00ad') pts.push(index);
           else index += ch.length;
         }
-        cache.set(word, pts);
+        cache.set(key, pts);
       }
       return pts;
     },

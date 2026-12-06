@@ -6,6 +6,7 @@
     ]
   },
   "include": [
-    "src"
+    "src",
+    "../hyphenation/src/vendor.d.ts"
   ]
 }

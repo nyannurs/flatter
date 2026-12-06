@@ -38,6 +38,7 @@ import {
   type PreviewLine,
   type WholeStoryJob,
   ZONE_MAX_SHARE,
+  BAND_MAX_SHARE,
 } from '@flatter/indesign-adapter';
 import { heartbeat, idleLoop, later, pendingCount, pumpLater, type IdleLoop, type Later } from './idle.ts';
 import { DiagnosticLog, formatDiagnostics } from './diagnostics.ts';
@@ -49,6 +50,12 @@ import { startDevChannel } from './dev.ts';
 
 type Any = any;
 declare const require: (m: string) => Any;
+/**
+ * Set by build.mjs (`define`): true in "Flatter (dev)", false in the release. Used as it is, never through an alias
+ * constant: esbuild folds the defined name while parsing and drops the dev-only branches (`if (FLATTER_DEV)`) and the
+ * dev channel from the release bundle; an alias (`const DEV = FLATTER_DEV`) is only folded in the linker, too late for
+ * that, and the release carried the dev code as dead functions (+28 KB, 2026-12-06).
+ */
 declare const FLATTER_DEV: boolean;
 declare const FLATTER_VERSION: string;
 
@@ -99,9 +106,9 @@ interface PanelState {
   showDetails?: boolean;
   /** Aesthetic (strict long/short) or functional rag (ADR-021). */
   style: 'aesthetic' | 'functional';
-  /** What produced the latest result (for the alarm details). */
   /** The settings the last Preview or slider tick wrote (a released slider repeats its last value). */
   written?: string;
+  /** What produced the latest result (for the alarm details). */
   lastAction: string;
   /** Steering failed and the story was measured again automatically; the first failure, for the alarm. */
   recovery?: { storyId: string; first: string };
@@ -213,11 +220,15 @@ function pick(id: string, value: string): void {
   }
 }
 
+/** The slider's steps: 0.1 em. */
+const toEm = (v: number) => Math.round(v * 10) / 10;
+/** A measure assumed when none is known (shares of the measure saved before 2026-12-06 are converted with it). */
+const DEFAULT_MEASURE_EM = 28;
+
 function settingsToUI(s: ApplySettings): void {
-  // Settings saved before 2026-12-06 hold shares of the measure: converted with the story's measure and type size
-  // (a 28 em measure when none is known), to the slider's 0.1 em steps.
-  const toEm = (v: number) => Math.round(v * 10) / 10;
-  const measureEm = state.em ? state.em.measure / state.em.size : 28;
+  // Story records written before 2026-12-06 hold shares of the measure: converted with the story's measure and type
+  // size (a 28 em measure when none is known), to the slider's 0.1 em steps. Flatter styles are converted once at start.
+  const measureEm = state.em ? state.em.measure / state.em.size : DEFAULT_MEASURE_EM;
   const zoneEm = s.zoneEm ?? (s.zoneShare !== undefined ? toEm(s.zoneShare * measureEm) : undefined);
   if (zoneEm !== undefined) $('zone').value = zoneEm;
   const bandEm = s.bandEm ?? (s.bandShare !== undefined && zoneEm !== undefined ? toEm(s.bandShare * zoneEm) : undefined);
@@ -356,7 +367,11 @@ function updateUnfreezeButton(story: Any | undefined): void {
 function unfreeze(): void {
   // Like Remove: the story worked on, also with nothing selected (Escape after a Preview).
   const story = workingStory();
-  if (!story || state.busy || !isFrozen(story)) return;
+  if (!story) {
+    setStatus('Select a text frame first.', 'bad');
+    return;
+  }
+  if (refuseWhileBusy() || !isFrozen(story)) return;
   // Like Remove: a slider tick still waiting would set the rag again right after (audit 2026-12-04).
   stopLive();
   state.busy = true;
@@ -369,7 +384,7 @@ function unfreeze(): void {
       state.live = undefined;
       state.failed = undefined;
       $('report').innerHTML = '';
-      setStatus(`Unfrozen: ${n} fixed characters removed.`, 'ok', 'Press Preview to adjust the rag, then Apply to whole story.');
+      setStatus(`Unfrozen: ${n} line breaks and hyphens taken out.`, 'ok', 'Press Preview to adjust the rag, then Apply to whole story.');
     } catch (e) {
       fail(e);
     } finally {
@@ -402,8 +417,6 @@ function syncLabels(): void {
   const functional = state.style === 'functional';
   $('styleAesthetic').selected = !functional;
   $('styleFunctional').selected = functional;
-  // Aesthetic: how deep the short lines go in; Functional: the zone every line ends in (2026-12-06).
-  $('bandLabel').textContent = 'Line-end range em';
   // Phase and the rhythm across paragraphs mean nothing without long and short lines.
   $('phase').disabled = functional;
   $('continuous').disabled = functional;
@@ -411,10 +424,20 @@ function syncLabels(): void {
   $('trackLimits').style.display = checked('tracking') ? '' : 'none';
   $('senseBal').disabled = !checked('sense');
   $('senseLabel').textContent = `Shape ↔ Sense · ${senseHint(num('senseBal'))}`;
-  // In ems of the type size (2026-12-06); the share of the story's line is shown for orientation.
+  // In ems of the type size (2026-12-06); the share of the story's line is shown for orientation. The depth never takes
+  // more than ZONE_MAX_SHARE of the line and the range never more than BAND_MAX_SHARE of the depth (apply.ts): a label
+  // says when its cap bites, so a slider that no longer changes anything is not a puzzle (audit 2026-12-06).
   const em = state.em;
+  // Aesthetic: how deep the short lines go in; Functional: the zone every line ends in.
   const zoneName = functional ? 'Rag zone em' : 'Rag depth em';
-  $('zoneLabel').textContent = em ? `${zoneName} · ${Math.round((Math.min(num('zone') * em.size, ZONE_MAX_SHARE * em.measure) / em.measure) * 100)} % of the line` : zoneName;
+  const zoneCapped = !!em && num('zone') * em.size > ZONE_MAX_SHARE * em.measure;
+  $('zoneLabel').textContent = zoneCapped
+    ? `${zoneName} · ${Math.round(ZONE_MAX_SHARE * 100)} % of the line (maximum)`
+    : em
+      ? `${zoneName} · ${Math.round(((num('zone') * em.size) / em.measure) * 100)} % of the line`
+      : zoneName;
+  const bandCapped = num('band') > BAND_MAX_SHARE * num('zone') + 1e-9;
+  $('bandLabel').textContent = bandCapped ? `Line-end range em · capped at ${BAND_MAX_SHARE} × ${functional ? 'zone' : 'depth'}` : 'Line-end range em';
 }
 
 /** The target story's measure and type size, for the rag depth in ems (a few reads when the story changes). */
@@ -445,13 +468,40 @@ function readEm(story: Any | undefined): { measure: number; size: number } | und
 // The storage key keeps its old name: Flatter styles saved as presets stay where they are.
 const PRESETS_KEY = 'flatter-presets';
 
-function loadPresets(): Record<string, ApplySettings> {
+/** A JSON value from the panel's storage; `fallback` when there is none, or when it cannot be read or parsed. */
+function readStorage<T>(key: string, fallback: T): T {
   try {
-    const v = JSON.parse(localStorage.getItem(PRESETS_KEY) ?? '{}');
-    return v && typeof v === 'object' ? v : {};
+    const v = JSON.parse(localStorage.getItem(key) ?? 'null');
+    return v === null || v === undefined ? fallback : (v as T);
   } catch {
-    return {};
+    return fallback;
   }
+}
+
+function loadPresets(): Record<string, ApplySettings> {
+  const v = readStorage<unknown>(PRESETS_KEY, {});
+  return v && typeof v === 'object' ? (v as Record<string, ApplySettings>) : {};
+}
+
+/**
+ * Flatter styles saved before 2026-12-06 hold shares of the measure (zoneShare, bandShare); the sliders are in ems since
+ * (ADR-066). Until now they were converted on every load with whichever story was selected, so one style meant
+ * different values on different stories. Converted once at start with a 28 em measure and stored back (audit 2026-12-06).
+ */
+function migratePresets(): void {
+  const presets = loadPresets();
+  let changed = false;
+  for (const s of Object.values(presets)) {
+    if (s.zoneShare === undefined && s.bandShare === undefined) continue;
+    const zoneEm = s.zoneEm ?? (s.zoneShare !== undefined ? toEm(s.zoneShare * DEFAULT_MEASURE_EM) : undefined);
+    const bandEm = s.bandEm ?? (s.bandShare !== undefined && zoneEm !== undefined ? toEm(s.bandShare * zoneEm) : undefined);
+    if (zoneEm !== undefined) s.zoneEm = zoneEm;
+    if (bandEm !== undefined) s.bandEm = bandEm;
+    delete s.zoneShare;
+    delete s.bandShare;
+    changed = true;
+  }
+  if (changed) storePresets(presets);
 }
 
 function storePresets(p: Record<string, ApplySettings>): boolean {
@@ -485,15 +535,19 @@ function savePreset(): void {
     return;
   }
   const presets = loadPresets();
-  const settings = settingsFromUI();
-  presets[name] = settings;
+  const replaced = name in presets;
+  presets[name] = settingsFromUI();
   if (!storePresets(presets)) return;
   showPresets(name);
   state.preset = name;
   $('presetName').value = '';
-  setStatus(`Flatter style "${name}" saved`, 'ok');
+  setStatus(`Flatter style "${name}" ${replaced ? 'replaced' : 'saved'}`, 'ok');
 }
 
+/**
+ * Choosing a Flatter style sets the previewed paragraphs with it (ADR-036: a story selected without a Preview yet gets
+ * one): the status says where, so the change in the text is no surprise (audit 2026-12-06).
+ */
 function loadPreset(): void {
   const name = picked('presetPick', '');
   const preset = name ? loadPresets()[name] : undefined;
@@ -501,13 +555,45 @@ function loadPreset(): void {
   state.preset = name;
   $('presetDelete').disabled = false;
   settingsToUI(preset);
-  setStatus(`Flatter style "${name}"`, 'ok');
-  onInput();
+  const story = workingStory();
+  setStatus(`Flatter style "${name}"${story ? ` · Preview on ${scopeText(workingScope(story))}` : ''}`, 'ok');
+  scheduleTick();
 }
 
-function deletePreset(): void {
+/** The picker names a style only while the controls hold its values; any change takes the name off (audit 2026-12-06). */
+function forgetPreset(): void {
+  if (!state.preset) return;
+  state.preset = undefined;
+  showPresets();
+  try {
+    $('presetPick').selectedIndex = -1;
+  } catch {
+    /* no selected item is enough */
+  }
+}
+
+/** Delete asks first: a second click within this time deletes (audit 2026-12-06). */
+const DELETE_CONFIRM_MS = 5000;
+let deletePending: { name: string; timer: Later } | undefined;
+
+function deletePreset(confirmed = false): void {
   const name = state.preset;
   if (!name) return;
+  if (!confirmed && deletePending?.name !== name) {
+    deletePending?.timer.cancel();
+    const question = `Delete "${name}"? Click Delete again.`;
+    deletePending = {
+      name,
+      timer: later(() => {
+        deletePending = undefined;
+        if ($('status').textContent === question) setStatus('', '');
+      }, DELETE_CONFIRM_MS),
+    };
+    setStatus(question, '');
+    return;
+  }
+  deletePending?.timer.cancel();
+  deletePending = undefined;
   const presets = loadPresets();
   delete presets[name];
   if (!storePresets(presets)) return;
@@ -538,11 +624,6 @@ function setStatus(text: string, kind: 'ok' | 'bad' | 'err' | '' = '', meta = ''
   $('details').style.display = details && state.showDetails ? '' : 'none';
 }
 
-function render(r: ApplyResult, ms?: number): void {
-  state.lastMs = ms;
-  renderResult(r, ms);
-}
-
 function renderResult(r: ApplyResult, ms?: number, act = true): void {
   state.lastResult = r;
   let band = 0;
@@ -568,7 +649,6 @@ function renderResult(r: ApplyResult, ms?: number, act = true): void {
     // One entry per line: its problems merged, worst severity first; hints go to the notes.
     const byLine = new Map<number, Violation[]>();
     for (const v of p.plan.violations) {
-      if (v.kind === 'tight-steering') continue;
       if (v.line >= 0 && !visible(v.line)) {
         if (v.severity !== 'info') hidden++;
         continue;
@@ -693,7 +773,7 @@ function diagnosis(r: ApplyResult): string {
   return [
     `after ${state.lastAction || 'unknown'}, story ${state.live?.story.id ?? '?'}, units ${units}, tracked ${r.trackedLines}, word spaces ${r.spacedLines}, overset ${r.oversetLines}`,
     p && m
-      ? `first difference ¶${p.index + 1} line ${m.line + 1}: planned ${end(m.planned.text)} (steer ${m.planned.steerWidth.toFixed(2)} pt), got ${m.got ? `${end(m.got.text)} (${m.got.width.toFixed(2)} pt)` : 'nothing'}`
+      ? `first difference ¶${p.index + 1} line ${m.line + 1}: planned ${end(m.planned.text)} (planned ${m.planned.width.toFixed(2)} pt), got ${m.got ? `${end(m.got.text)} (${m.got.width.toFixed(2)} pt)` : 'nothing'}`
       : 'no difference recorded',
     `settings ${JSON.stringify(settingsFromUI())}`,
   ].join('\n');
@@ -766,10 +846,25 @@ function environment(): string {
  * update that changes something Flatter relies on is noticed at once.
  */
 function showAlarm(summary: string, lines: readonly string[], details: string): void {
+  $('alarmTitle').textContent = 'COMPATIBILITY ALARM';
   $('alarmText').innerHTML = `<div class="alarm-lead">${escapeHtml(summary)}</div>` + lines.map((l) => `<div class="alarm-line">• ${escapeHtml(l)}</div>`).join('');
   $('alarmDetails').value = `${environment()}\n${new Date().toISOString()}\n\n${details}`;
   $('alarm').style.display = 'block';
   $('scroll').scrollTop = 0;
+}
+
+/**
+ * The same box as a plain text box: when the clipboard refuses (Copy diagnostics), the text is shown selected, to copy
+ * by hand. Both the synchronous failure and the rejected promise land here (audit 2026-12-06: one path showed nothing).
+ */
+function showTextToCopy(text: string): void {
+  $('alarmTitle').textContent = 'Copy by hand';
+  $('alarmText').innerHTML = '<div class="alarm-lead">The clipboard could not be used. Select the text below and press Cmd+C (Ctrl+C on Windows).</div>';
+  $('alarmDetails').value = text;
+  $('alarm').style.display = 'block';
+  $('scroll').scrollTop = 0;
+  $('alarmDetails').focus();
+  $('alarmDetails').select?.();
 }
 
 function hideAlarm(): void {
@@ -781,11 +876,7 @@ function alarmState(): { visible: boolean; text: string; status: string; version
 }
 
 function loadCheck(): { indesign: string; plugin: string; ok: boolean; at?: string; ms?: number; checks?: string[] } | undefined {
-  try {
-    return JSON.parse(localStorage.getItem(CHECK_KEY) ?? 'null') ?? undefined;
-  } catch {
-    return undefined;
-  }
+  return readStorage(CHECK_KEY, undefined);
 }
 
 function storeCheck(r: SelfCheckResult): void {
@@ -852,7 +943,7 @@ function copyAlarmDetails(): void {
     const clip = (navigator as Any).clipboard;
     const done = clip?.setContent ? clip.setContent({ 'text/plain': text }) : clip?.writeText ? clip.writeText(text) : Promise.reject(new Error('no clipboard'));
     Promise.resolve(done).then(
-      () => setStatus('Details copied.', 'ok', 'Paste them into a message to the developer.'),
+      () => setStatus('Details copied', 'ok', 'Paste them into a message to the developer.'),
       () => selectAlarmDetails(),
     );
   } catch {
@@ -875,6 +966,16 @@ function recompute(action: string): void {
 }
 
 /**
+ * The panel does one thing at a time: Preview, Apply to whole story, Remove rag and Unfreeze say so when pressed
+ * meanwhile instead of doing nothing (audit 2026-12-06). A busy mark with no work waiting was already cleared by rescue().
+ */
+function refuseWhileBusy(): boolean {
+  if (!state.busy) return false;
+  setStatus('Flatter is busy; try again in a moment.', 'bad');
+  return true;
+}
+
+/**
  * Preview: measure, probe, plan and write the paragraphs of workingScope live (sliders move them in real time).
  * `fresh` takes the paragraphs from the current selection, as the Preview button does.
  */
@@ -884,7 +985,7 @@ function apply(action = 'Preview', fresh = false): void {
     setStatus('Select a text frame first.', 'bad');
     return;
   }
-  if (state.busy) return;
+  if (refuseWhileBusy()) return;
   flushTyping();
   // A drag of the previous session must not run on the new one.
   stopLive();
@@ -906,7 +1007,8 @@ function apply(action = 'Preview', fresh = false): void {
       state.scope = scopeKey(scope);
       state.preview = { storyId: storyKey(story), ...scope };
       state.written = JSON.stringify(settingsFromUI());
-      render(report.result, report.ms);
+      state.lastMs = report.ms;
+      renderResult(report.result, report.ms);
       updateUnfreezeButton(story);
       showTarget(story);
       watchStory(story);
@@ -932,14 +1034,9 @@ const RATE_KEY = 'flatter-rate';
 const DEFAULT_RATE = { plain: 0.12, tracking: 0.16 };
 
 function loadRate(tracking: boolean): number {
-  try {
-    const r = JSON.parse(localStorage.getItem(RATE_KEY) ?? 'null');
-    const v = Number(r?.[tracking ? 'tracking' : 'plain']);
-    if (v > 0) return v;
-  } catch {
-    /* no storage */
-  }
-  return tracking ? DEFAULT_RATE.tracking : DEFAULT_RATE.plain;
+  const r = readStorage<Record<string, unknown> | undefined>(RATE_KEY, undefined);
+  const v = Number(r?.[tracking ? 'tracking' : 'plain']);
+  return v > 0 ? v : tracking ? DEFAULT_RATE.tracking : DEFAULT_RATE.plain;
 }
 
 function storeRate(tracking: boolean, msPerChar: number): void {
@@ -1013,7 +1110,7 @@ function applyWhole(): void {
     setStatus('Select a text frame first.', 'bad');
     return;
   }
-  if (state.busy) return;
+  if (refuseWhileBusy()) return;
   flushTyping();
   stopLive();
   state.busy = true;
@@ -1100,7 +1197,7 @@ function remove(): void {
     setStatus('Select a text frame first.', 'bad');
     return;
   }
-  if (state.busy) return;
+  if (refuseWhileBusy()) return;
   // A slider tick or verify still waiting would set the rag again right after it was removed.
   stopLive();
   // The status first, the work a moment later: on a long story Remove takes seconds (ADR-061), which looked like a hang.
@@ -1126,6 +1223,13 @@ function remove(): void {
 
 /** Slider or option changed. Debounced; the first tick of a drag opens the undo step. */
 function onInput(): void {
+  // The controls no longer hold a saved style's values: the picker stops naming one.
+  forgetPreset();
+  scheduleTick();
+}
+
+/** Set the previewed paragraphs with the controls as they are now, after the debounce. */
+function scheduleTick(): void {
   syncLabels();
   state.tickTimer?.cancel();
   state.tickTimer = later(tick, DEBOUNCE_MS);
@@ -1188,7 +1292,8 @@ function tick(): void {
     state.lastTickMs = Date.now() - t0;
     state.lastAction = 'slider';
     state.lines = report.lines;
-    render(report.result, state.lastTickMs);
+    state.lastMs = state.lastTickMs;
+    renderResult(report.result, state.lastTickMs);
     lap('render');
     tickTrace.push({ at: tStart, total: Date.now() - tStart, parts });
     if (tickTrace.length > 50) tickTrace.shift();
@@ -1352,7 +1457,7 @@ const pollStats = { n: 0, total: 0, max: 0, last: 0, at: 0, gaps: [] as number[]
 let watchLoop: IdleLoop | undefined;
 
 function watcher(): IdleLoop {
-  return (watchLoop ??= idleLoop(typeof FLATTER_DEV !== 'undefined' && FLATTER_DEV ? 'flatter-dev-watch' : 'flatter-watch', WATCH_MS, pollTyping));
+  return (watchLoop ??= idleLoop(FLATTER_DEV ? 'flatter-dev-watch' : 'flatter-watch', WATCH_MS, pollTyping));
 }
 
 /**
@@ -1371,7 +1476,7 @@ function devHeartbeat(): void {
 }
 
 function pollTyping(): void {
-  if (typeof FLATTER_DEV !== 'undefined' && FLATTER_DEV && Date.now() - hbIdle > 2000) {
+  if (FLATTER_DEV && Date.now() - hbIdle > 2000) {
     hbIdle = Date.now();
     try {
       app.insertLabel('flatter-dev-hb-idle', String(hbIdle));
@@ -1409,7 +1514,7 @@ const LENGTH_EVERY_MS = 2000;
 /** Dev: the watcher's recent decisions (2026-12-06, typing that is noticed late). */
 const watchTrace: { at: number; type: string; [k: string]: unknown }[] = [];
 const noteWatch = (type: string, data: Record<string, unknown>) => {
-  if (typeof FLATTER_DEV === 'undefined' || !FLATTER_DEV) return;
+  if (!FLATTER_DEV) return;
   watchTrace.push({ at: Date.now(), type, ...data });
   if (watchTrace.length > 300) watchTrace.shift();
 };
@@ -1637,17 +1742,21 @@ function selectionChanged(): void {
     state.failed = undefined;
     state.preview = undefined;
     state.storyId = storyKey(story);
+    // The other story's result goes with it: its Problems list stayed on screen, and a line clicked there selected a
+    // line of the wrong story (audit 2026-12-06).
+    $('report').innerHTML = '';
+    state.lastResult = undefined;
+    state.lines = undefined;
+    state.lastMs = undefined;
     const stored = storedSettings(story);
-    if (stored && isFrozen(story)) {
+    if (stored) {
+      // The controls now show the story's own settings, not a saved style's.
+      forgetPreset();
       settingsToUI(stored);
-      setStatus(FROZEN_HINT, '', 'Preview re-sets a few paragraphs; Unfreeze takes the fixed line breaks out.');
-    } else if (stored) {
-      settingsToUI(stored);
-      setStatus('Flatter is on this story.', '', 'Press Preview to adjust it.');
-    } else {
-      setStatus('', '');
-      $('report').innerHTML = '';
     }
+    if (stored && isFrozen(story)) setStatus(FROZEN_HINT, '', 'Preview re-sets a few paragraphs; Unfreeze takes the fixed line breaks out.');
+    else if (stored) setStatus('Flatter is on this story.', '', 'Press Preview to adjust it.');
+    else setStatus('', '');
   }
 }
 
@@ -1658,7 +1767,7 @@ function selectionChanged(): void {
  * removes its own old one and never another plugin's (listener ids start again after a restart, 2026-11-26).
  */
 function listenForSelection(): void {
-  const owner = typeof FLATTER_DEV !== 'undefined' && FLATTER_DEV ? 'flatter-dev' : 'flatter';
+  const owner = BUILD;
   try {
     const raw = app.eventListeners.everyItem().getElements();
     for (const l of Array.isArray(raw) ? raw : [raw]) {
@@ -1673,7 +1782,6 @@ function listenForSelection(): void {
   } catch {
     /* the next start cannot clean up; harmless */
   }
-
 }
 
 // --- New version available (ADR-050) --------------------------------------------------------------
@@ -1681,12 +1789,8 @@ function listenForSelection(): void {
 const UPDATE_KEY = 'flatter-update';
 
 function readUpdateCache(): UpdateCache | undefined {
-  try {
-    const v = JSON.parse(localStorage.getItem(UPDATE_KEY) ?? 'null');
-    return v && typeof v.checkedAt === 'number' ? v : undefined;
-  } catch {
-    return undefined;
-  }
+  const v = readStorage<Partial<UpdateCache> | undefined>(UPDATE_KEY, undefined);
+  return v && typeof v.checkedAt === 'number' ? (v as UpdateCache) : undefined;
 }
 
 /** Show the line when the release tag is newer than this build; hide it otherwise. */
@@ -1734,7 +1838,7 @@ function openReleases(): void {
  * watched the same story and re-set it on their own; their breaks piled up (216 in a paragraph of about 110 lines). Only
  * the build used last changes text after typing; any click or move in a panel claims it.
  */
-const BUILD = typeof FLATTER_DEV !== 'undefined' && FLATTER_DEV ? 'flatter-dev' : 'flatter';
+const BUILD = FLATTER_DEV ? 'flatter-dev' : 'flatter';
 const ACTIVE_LABEL = 'flatter-active-build';
 
 function claimActive(): void {
@@ -1761,7 +1865,9 @@ function isActiveBuild(): boolean {
  * rag included, with InDesign and the panel's code both idle (2026-12-04).
  */
 function rescue(e?: Any): void {
-  claimActive();
+  // Clicks and changes claim the build in use; a slider's input events (one per pixel) do not: each claim is an
+  // app-label round trip into InDesign (audit 2026-12-06).
+  if (e?.type !== 'input') claimActive();
   try {
     if (e && e.type !== 'input') {
       let el = e.target;
@@ -1856,13 +1962,9 @@ function copyDiagnostics(): void {
   try {
     const clip = (navigator as Any).clipboard;
     const done = clip?.setContent ? clip.setContent({ 'text/plain': text }) : clip?.writeText ? clip.writeText(text) : Promise.reject(new Error('no clipboard'));
-    Promise.resolve(done).then(shown, () => {
-      $('alarmDetails').value = text;
-      $('alarm').style.display = 'block';
-      $('alarmText').textContent = 'Select the text below and press Cmd+C (Ctrl+C on Windows).';
-    });
+    Promise.resolve(done).then(shown, () => showTextToCopy(text));
   } catch {
-    $('alarmDetails').value = text;
+    showTextToCopy(text);
   }
 }
 
@@ -1894,7 +1996,7 @@ function init(): void {
   for (const name of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click']) document.addEventListener(name, tracePointer, true);
   for (const name of ['focus', 'blur']) window.addEventListener(name, tracePointer);
   // Measuring documents carry the build's name: the release and the dev panel never close each other's (audit 2026-12-04).
-  setBenchOwner(typeof FLATTER_DEV !== 'undefined' && FLATTER_DEV ? 'flatter-dev' : 'flatter');
+  setBenchOwner(BUILD);
   // A measuring document left open (a reload of the panel) closes now (2026-12-03).
   closeStrayBenches();
   // Hidden documents open from named files in the panel's data folder: no "Untitled-N" numbers used up (ADR-051).
@@ -1920,13 +2022,18 @@ function init(): void {
   for (const id of ['phase', 'mode', 'hyphenation', 'sense', 'continuous', 'tracking', 'ruleRepeat', 'ruleDash']) $(id).addEventListener('change', onInput);
   $('presetPick').addEventListener('change', loadPreset);
   $('presetSave').addEventListener('click', savePreset);
-  $('presetDelete').addEventListener('click', deletePreset);
+  // Return in the name field saves too (audit 2026-12-06).
+  $('presetName').addEventListener('keydown', (e: Any) => {
+    if (e.key === 'Enter') savePreset();
+  });
+  $('presetDelete').addEventListener('click', () => deletePreset());
+  migratePresets();
   showPresets();
   // The estimate depends on Laufweite (more writes).
   $('tracking').addEventListener('change', () => showEstimate(workingStory()));
   // Preview measures afresh each time (it was Recompute too): five paragraphs measure in well under a second.
   $('preview').addEventListener('click', () => {
-    if (state.busy) return;
+    if (refuseWhileBusy()) return;
     state.recovery = undefined;
     clearMeasureCache();
     state.live = undefined;
@@ -1953,7 +2060,7 @@ function init(): void {
   later(selfCheckIfNeeded, 1500);
   // The idle loop runs from the start: it also starts work whose timer did not fire (ADR-052).
   watcher();
-  if (typeof FLATTER_DEV !== 'undefined' && FLATTER_DEV) devHeartbeat();
+  if (FLATTER_DEV) devHeartbeat();
   $('unfreeze').addEventListener('click', unfreeze);
   $('detailsToggle').addEventListener('click', () => {
     state.showDetails = !state.showDetails;
@@ -1987,7 +2094,7 @@ function init(): void {
   listenForSelection();
   syncLabels();
   onSelectionChanged();
-  if (typeof FLATTER_DEV !== 'undefined' && FLATTER_DEV) startDevChannel({
+  if (FLATTER_DEV) startDevChannel({
       runSelfCheck,
       showAlarm,
       alarmState,
@@ -2036,7 +2143,8 @@ function init(): void {
           pick('presetPick', String(cmd.load));
           loadPreset();
         }
-        if (cmd.delete) deletePreset();
+        // The dev channel is its own confirmation.
+        if (cmd.delete) deletePreset(true);
         const story = targetStory();
         if (story) {
           state.emStory = undefined;

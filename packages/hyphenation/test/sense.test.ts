@@ -35,6 +35,22 @@ describe('Sinneinheiten, German', () => {
   it('ranks numbers and units above articles', () => {
     expect(cost(de, '10', 'kg')).toBeGreaterThan(cost(de, 'der', 'Hund'));
   });
+
+  it('does not take a year that ends a sentence for a number with a unit (2026-12-06)', () => {
+    expect(cost(de, '2026.', 'Meter')).toBe(0);
+    expect(cost(de, '1999.', 'Stunden')).toBe(0);
+    expect(cost(en, '2026.', 'Meter')).toBe(0);
+    expect(cost(de, '3', 'Meter')).toBeGreaterThanOrEqual(300);
+    expect(cost(de, '3.', '%')).toBeGreaterThanOrEqual(300);
+    expect(cost(de, '12.', 'März')).toBeGreaterThan(100);
+  });
+
+  it('does not keep a title with the word after a clause end (2026-12-06)', () => {
+    expect(cost(de, 'Herr,', 'Müller')).toBe(0);
+    expect(cost(de, 'Herr.', 'Müller')).toBe(0);
+    expect(cost(de, 'Herr', 'Müller')).toBeGreaterThan(100);
+    expect(cost(de, 'Herr', 'Dr.')).toBeGreaterThan(100);
+  });
 });
 
 describe('Sinneinheiten, English', () => {

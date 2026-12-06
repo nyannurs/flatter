@@ -31,7 +31,7 @@ export function checkPlan(lines: readonly PlannedLine[], items: readonly Item[],
 
   lines.forEach((line, i) => {
     const prev = lines[i - 1];
-    if (line.width > line.available + TOL) {
+    if (!(line.width <= line.available + TOL)) {
       out.push({
         kind: 'overfull',
         severity: 'error',
@@ -145,7 +145,7 @@ export function checkPlan(lines: readonly PlannedLine[], items: readonly Item[],
               kind: 'tracking',
               severity: 'info',
               line: i,
-              message: `Tracking ${line.tracking > 0 ? '+' : ''}${line.tracking}/1000 em (Laufweite) brings this line into its line-end range.`,
+              message: `Tracking ${line.tracking > 0 ? '+' : ''}${line.tracking}/1000 em brings this line into its line-end range.`,
             }
           : {
               kind: 'tracking-limit',
@@ -163,7 +163,7 @@ export function checkPlan(lines: readonly PlannedLine[], items: readonly Item[],
           kind: 'tracking-limit',
           severity: 'error',
           line: i,
-          message: `Word spaces tracked ${line.wordSpace}/1000 em, outside the allowed −${P.tracking.mode === 'precise' ? P.tracking.wordSpaceMin : 0}…+${P.tracking.mode === 'precise' ? P.tracking.wordSpaceMax : 0}.`,
+          message: `Word spaces tracked ${line.wordSpace}/1000 em, outside the allowed −${P.tracking.mode === 'precise' || P.style === 'functional' ? P.tracking.wordSpaceMin : 0}…+${P.tracking.mode === 'precise' || P.style === 'functional' ? P.tracking.wordSpaceMax : 0}.`,
         });
       }
     }
@@ -178,15 +178,6 @@ export function checkPlan(lines: readonly PlannedLine[], items: readonly Item[],
           message: `Glyphs scaled ${line.glyphScale} %, outside the allowed ±${P.tracking.glyphScaleMax} %.`,
         });
       }
-    }
-
-    if (line.kind === 'band' && Number.isFinite(line.slack) && line.slack < 2 * P.epsilon) {
-      out.push({
-        kind: 'tight-steering',
-        severity: 'info',
-        line: i,
-        message: `Only ${fmt(line.slack)} pt separate this break from the next one; steering may be fragile.`,
-      });
     }
   });
 
@@ -261,7 +252,7 @@ export function analysePattern(lines: readonly PlannedLine[]): Violation[] {
     const d1 = edges[i - 1]! - edges[i - 2]!;
     const d2 = edges[i]! - edges[i - 1]!;
     if ((d1 > STAIR_STEP && d2 > STAIR_STEP) || (d1 < -STAIR_STEP && d2 < -STAIR_STEP)) {
-      out.push({ kind: 'staircase', severity: 'warning', line: i, message: 'Three lines in a row get progressively longer or shorter (Treppe).' });
+      out.push({ kind: 'staircase', severity: 'warning', line: i, message: 'Three lines in a row get progressively longer or shorter: a staircase.' });
     }
   }
   return out;

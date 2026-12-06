@@ -173,7 +173,8 @@ export function targetGap(P: ResolvedParams, role: Role, startItem: number, scal
   // Precise Laufweite keeps long lines a safety distance from the measure (TrackingRules.safety).
   const lo = role === 'long' ? (P.tracking.enabled && P.tracking.mode === 'precise' ? P.tracking.safety : 0) : P.flatterzone * scale;
   if (P.variation === 0) return lo;
-  return lo + P.variation * P.band * scale * unitHash(P.variationSeed, startItem);
+  // Variation never moves the target out of the line's band.
+  return Math.min(lo + P.variation * P.band * scale * unitHash(P.variationSeed, startItem), Math.max(lo, P.band * scale - 1e-6));
 }
 
 /** Steps smaller than this do not count as a staircase (same as the checker). */
@@ -193,25 +194,29 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
   const { items, n, candidates } = M;
   const W = P.weights;
   const hyphenCap = W.hyphenBudget + 6;
+  const pauseAt = new Int8Array(n + 1);
+  const pauseBefore = (b: number): boolean => {
+    if (pauseAt[b] === 0) pauseAt[b] = isPause(items[b - 1]) ? 1 : -1;
+    return pauseAt[b] === 1;
+  };
   // With per-line measures the line number decides a line's width, so it becomes part of the state.
   const byLine = P.lineMeasures !== undefined;
   // States by the index of the candidate they end at (2026-12-02: an array instead of a Map keyed by break).
   const nc = candidates.length;
-  const buckets: (Map<number | string, Node> | undefined)[] = new Array(nc);
+  const buckets: (Map<number, Node> | undefined)[] = new Array(nc);
   let states = 0;
   // States are told apart by a number (about 40 % faster than a string key, 2026-11-19). A run of hyphenated lines
   // longer than the limit counts as limit + 1: every further hyphen costs the same, so merging those states is exact.
   const consecCap = P.maxConsecutiveHyphens + 1;
   const hyphenRadix = Math.ceil(hyphenCap) + 1;
   const consecRadix = consecCap + 1;
-  const numericKey = Number.isSafeInteger(hyphenRadix) && Number.isSafeInteger(consecRadix) && consecRadix > 0 && hyphenRadix > 0;
+  // Functional style has no long and short lines: the role takes no part in the state (2026-12-06, ~40 % fewer states).
+  const roleBit = (role: Role): number => (functional || role === 'long' ? 0 : 1);
 
   const add = (node: Node, ci: number): void => {
     const consec = Math.min(node.consec, consecCap);
     const hyphens = Math.min(node.hyphens, hyphenCap);
-    const key = numericKey
-      ? ((((byLine ? node.line + 1 : 0) * (n + 2) + node.a + 1) * 2 + (node.role === 'long' ? 0 : 1)) * consecRadix + consec) * hyphenRadix + hyphens
-      : `${node.a}|${node.role}|${consec}|${hyphens}${byLine ? `|${node.line}` : ''}`;
+    const key = ((((byLine ? node.line + 1 : 0) * (n + 2) + node.a + 1) * 2 + roleBit(node.role)) * consecRadix + consec) * hyphenRadix + hyphens;
     let bucket = buckets[ci];
     if (!bucket) {
       bucket = new Map();
@@ -510,7 +515,7 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
     const band = P.band * scale;
     const contrast = P.contrast * scale;
     const role = opposite(node.role);
-    const cacheKey = (byLine ? lineNo * 2 : 0) + (role === 'long' ? 0 : 1);
+    const cacheKey = (byLine ? lineNo * 2 : 0) + roleBit(role);
     let cache = evalCache.get(cacheKey);
     if (!cache) {
       cache = [];
@@ -566,8 +571,8 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
         const it = items[b]!;
         if (it.type === 'glue') {
           cost += (it.breakCost ?? 0) * W.sense;
-          // Functional style: breaks belong at reading pauses, after punctuation.
-          if (functional && !isPause(items[b - 1])) cost += W.pauseless;
+          // Functional style: breaks belong at reading pauses, after punctuation (judged once per item).
+          if (functional && !pauseBefore(b)) cost += W.pauseless;
         } else if (it.type === 'penalty') {
           cost += it.cost ?? 0;
           if (it.flagged) {
@@ -733,18 +738,6 @@ function buildLines(M: ParagraphMetrics, P: ResolvedParams, specs: readonly Line
     const kind = final ? 'last' : M.isForced(spec.b) ? 'forced' : 'band';
     const pen = final ? undefined : M.penaltyAt(spec.b);
     const endsWithHyphen = pen?.flagged === true;
-    // Room between this line's end and the next fragment, both with the line's tracking.
-    const perChar = spec.tracking ? (spec.tracking * P.tracking.emSize) / 1000 : 0;
-    const perSpace = spec.wordSpace ? (spec.wordSpace * P.tracking.emSize) / 1000 : 0;
-    const slack = M.nextInk(spec.a, spec.b, perChar, perSpace, ligaturesBreak(P, spec.tracking)) * k - g.ink;
-    // Tracked lines put the tooth halfway into that room (up to a quarter em): InDesign sets some tracked
-    // lines up to about 1 pt wider than measured, and a tooth 0.15 pt past the line then pushed its last
-    // word down (user's text, 2026-10-17). Untracked lines measure exactly and keep the small margin.
-    const margin = spec.tracking || spec.wordSpace || spec.glyph ? Math.max(P.epsilon, 0.25 * P.tracking.emSize) : P.epsilon;
-    const steerWidth =
-      kind === 'band'
-        ? Math.max(g.ink, Math.min(g.ink + Math.min(margin, slack / 2), Math.max(available, g.ink)))
-        : available;
     // Functional style: the target is the zone itself, so a line inside it has no miss.
     const gap0 = available - g.width;
     const targetWidth =
@@ -767,8 +760,6 @@ function buildLines(M: ParagraphMetrics, P: ResolvedParams, specs: readonly Line
       inkWidth: g.ink,
       gap: available - g.width,
       targetWidth,
-      steerWidth,
-      slack,
       tracking: spec.tracking,
       wordSpace: spec.wordSpace,
       glyphScale: spec.glyph,

@@ -149,14 +149,6 @@ describe('solver invariants for any paragraph', () => {
           });
         }
 
-        // Steering stays between the planned width and the next possible break.
-        for (const line of plan.lines.filter((l) => l.kind === 'band')) {
-          expect(line.steerWidth).toBeGreaterThanOrEqual(line.inkWidth - TOL);
-          const margin = line.tracking || line.wordSpace ? Math.max(P.epsilon, 0.25 * P.tracking.emSize) : P.epsilon;
-          expect(line.steerWidth).toBeLessThanOrEqual(line.inkWidth + margin + TOL);
-          if (line.slack > 0) expect(line.steerWidth).toBeLessThan(line.inkWidth + line.slack);
-        }
-
         // Tracking: whole units within the maximum, only on band lines, and only as a rescue.
         for (const line of plan.lines) {
           // The aesthetic rescue uses whole units; the functional zone rescue may use fractions.

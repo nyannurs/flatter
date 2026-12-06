@@ -1,8 +1,8 @@
 /**
  * The Port implemented with the InDesign DOM (UXP). Only this file and dom.ts
- * touch InDesign. Findings from docs/spike-results.md are applied throughout:
- * bulk reads, teeth without stroke set at creation, the control layer on top,
- * probing with "x <word>" in a scratch frame, settings re-applied in place.
+ * touch InDesign. What was learnt in InDesign is applied throughout: bulk reads,
+ * probing with "x <word>" in a scratch frame, measuring in a hidden document,
+ * settings re-applied in place.
  */
 import { FlatterUserError } from './errors.ts';
 import type { BreakWrite, TrackingWrite } from './bake-chunks.ts';
@@ -201,7 +201,7 @@ const TOLERANCE = 0.4;
  * example after the paragraph was split) falls back to its paragraph style's tracking. Reading the
  * first letter, as before, would turn a tracked first line into the whole paragraph's base.
  */
-export function baseTrackingOf(para: Any): number {
+function baseTrackingOf(para: Any): number {
   const values = asArray(para.textStyleRanges.everyItem().tracking).map(Number);
   if (values.every((v) => v === values[0])) return values[0] || 0;
   return Number(para.appliedParagraphStyle?.tracking) || 0;
@@ -210,7 +210,7 @@ export function baseTrackingOf(para: Any): number {
 export const asArray = <T>(v: T | T[]): T[] => (Array.isArray(v) ? v : [v]);
 
 /** A paragraph's horizontal scale in percent: its letters' common value, else its paragraph style's (100 by default). */
-export function baseScaleOf(para: Any): number {
+function baseScaleOf(para: Any): number {
   const values = asArray(para.textStyleRanges.everyItem().horizontalScale).map(Number);
   if (values.every((v) => v === values[0])) return values[0] || 100;
   return Number(para.appliedParagraphStyle?.horizontalScale) || 100;
@@ -220,7 +220,7 @@ export function baseScaleOf(para: Any): number {
  * Story paragraphs (by start index) whose letters do not share one horizontal scale (two reads over the story's style
  * ranges). Flatter does not scale their glyphs: the designer set the scale of some letters on purpose.
  */
-export function mixedScaleStarts(story: Any, starts: readonly number[], text: Any = story): Set<number> {
+function mixedScaleStarts(story: Any, starts: readonly number[], text: Any = story): Set<number> {
   const ranges = text.textStyleRanges.everyItem();
   const idx = asArray(ranges.index).map(Number);
   const sc = asArray(ranges.horizontalScale).map(Number);
@@ -263,8 +263,20 @@ export interface MeasureJob {
  * second of each re-set copying and measuring all of it for one typed word. `format` is the formatting signature without
  * the style ranges' lengths (typing changes those); a different one measures the whole paragraph.
  */
-const lastMeasured = new Map<string, { format: string; chars: string[]; advances: number[]; tracked: number[] }>();
+const lastMeasured = new Map<string, { key: string; format: string; chars: string[]; advances: number[]; tracked: number[] }>();
 const formatOnly = (key: string): string => key.split('|').filter((_, i) => i !== 1).join('|');
+/**
+ * Remember a paragraph's measurement and forget the cached one it replaces: every re-set after typing is a new text,
+ * and a long typing session in a long paragraph kept them all (audit 2026-12-06).
+ */
+function rememberMeasured(slot: string, key: string, entry: { format: string; chars: string[]; advances: number[]; tracked: number[] }): void {
+  const prev = lastMeasured.get(slot);
+  if (prev && prev.key !== key) {
+    measureCache.delete(prev.key);
+    measureCache.delete(`tracked\u0000${prev.key}`);
+  }
+  lastMeasured.set(slot, { key, ...entry });
+}
 
 /** One copy to the bench holds at most this much text (leading 2 pt: about 7,000 lines fit the frame). */
 const MEASURE_CHUNK_CHARS = 200_000;
@@ -694,7 +706,7 @@ export class DomPort implements Port {
           const recent = lastMeasured.get(slot);
           const window = recent && recent.format === formatOnly(format) && recent.advances.length === recent.chars.length ? measureWindow(recent.chars, chars) : undefined;
           jobs.push(window ? { index: p, start: start + window.from, length: window.to - window.from, para, key, slot, window, recent } : { index: p, start, length: chars.length, para, key, slot });
-        } else lastMeasured.set(slot, { format: formatOnly(format), chars, advances, tracked: trackedAdvances });
+        } else rememberMeasured(slot, key, { format: formatOnly(format), chars, advances, tracked: trackedAdvances });
         const size = sizes[p]!;
         const lead = typeof leadings[p] === 'number' ? (leadings[p] as number) : (size * autoLeading[p]!) / 100;
         const hKey = `hyphen\u0000${this.probeKey(para)}`;
@@ -746,7 +758,7 @@ export class DomPort implements Port {
         const data = byIndex.get(j.index)!;
         data.advances = advances;
         data.trackedAdvances = tracked;
-        lastMeasured.set(j.slot, { format: formatOnly(j.key.split('\u0000')[0]!), chars: data.chars, advances, tracked });
+        rememberMeasured(j.slot, j.key, { format: formatOnly(j.key.split('\u0000')[0]!), chars: data.chars, advances, tracked });
       }
     }
     for (const data of out) {
@@ -926,7 +938,7 @@ export class DomPort implements Port {
         const startX = data && ragOnLeft(data.alignment, frame.rightHand)
           ? textArea([col.left, col.right], [left, right], { left: data.leftIndent ?? 0, right: data.rightIndent ?? 0, first: data.firstLineIndent, atWrap: data.indentsAtWrap !== false }, k === 0)[0]
           : (capX ?? xs[i]!);
-        const slot: LineSlot = { page: frame.page, baseline, startX, columnLeft: left, columnRight: right, gutter: col.gutter, size, limit: frame.bottom, column, columnBounds: [col.left, col.right], rightHand: frame.rightHand };
+        const slot: LineSlot = { page: frame.page, baseline, startX, columnLeft: left, columnRight: right, size, limit: frame.bottom, column, columnBounds: [col.left, col.right] };
         lineInPara.set(p, k + 1);
         out.push({ paragraph: p, line: k, lastVisible: last - pStart, hyphenated: softHyphen || (/\p{L}/u.test(lastChar) && /\p{L}/u.test(nextChar)), slot });
         first += len;
@@ -1054,11 +1066,6 @@ export class DomPort implements Port {
       // last glyph, which carry the paragraph's base tracking (no span covers them).
       for (const b of p.breaks) breaks.push([start + b.at, b.hyphen]);
     }
-    // The next bake starts from text whose tracking and scale were reset (unbakeScope): nothing written is known.
-    // (2026-12-03: the scale cache was kept, so a line asking for the same scale as the tick before was not scaled.)
-    this.written.clear();
-    this.lastSpans.clear();
-    this.lastScale.clear();
     return { tracking, breaks };
   }
 
@@ -1095,93 +1102,54 @@ export class DomPort implements Port {
 
   /** Base tracking per paragraph, recorded the first time Flatter touches its tracking. */
   baseTracking: Record<string, number> = {};
-  /** Paragraphs Flatter has tracked in this session. */
-  private trackedNow = new Set<number>();
-  /** The spans last written per paragraph (see setTracking). */
-  private lastSpans = new Map<number, string>();
-
 
   /** Base horizontal scale per paragraph (percent), recorded the first time Flatter scales its glyphs. */
   baseScale: Record<string, number> = {};
-  /** The scale spans last written per paragraph. */
-  private lastScale = new Map<number, string>();
 
   /**
-   * Glyph scaling (2026-12-02): set the scale of these spans to base × (1 + units / 100) and every other character of
-   * the paragraph back to the base. Few lines need it, so this reads the paragraph's scale runs (two calls) whenever
-   * its spans change instead of keeping a per-character cache like setTracking.
+   * Glyph scaling (2026-12-02): set the scale of these spans to base × (1 + units / 100). The paragraph is at its base
+   * scale when this runs: every bake follows an unbake or a reset to the recorded bases (previewBody, resetEdited, the
+   * whole-story job), so nothing is read back first (until 2026-12-06 this read the paragraph's scale runs each time,
+   * a leftover of the live steering, ADR-064).
    */
   setScale(paragraph: number, spans: readonly TrackingSpan[]): void {
-    const signature = spans.map((sp) => `${sp.from}:${sp.to}:${sp.units}`).join(',');
-    const key = String(paragraph);
-    if ((this.lastScale.get(paragraph) ?? '') === signature && (spans.length || !(key in this.baseScale))) return;
+    if (!spans.length) return;
     const para = this.story.paragraphs.item(paragraph);
-    if (!spans.length && !(key in this.baseScale)) {
-      this.lastScale.set(paragraph, signature);
-      return;
-    }
+    const key = String(paragraph);
     if (!(key in this.baseScale)) this.baseScale[key] = baseScaleOf(para);
     const base = this.baseScale[key]!;
     const n = Number(para.characters.length);
     const want = new Float64Array(n).fill(base);
     for (const s of spans) want.fill(Math.round(base * (1 + s.units / 100) * 100) / 100, Math.max(0, s.from), Math.min(n, s.to));
-    const now = new Float64Array(n).fill(base);
-    const ranges = para.textStyleRanges.everyItem();
-    const idx = asArray(ranges.index).map(Number);
-    const sc = asArray(ranges.horizontalScale).map(Number);
-    const start = Number(para.index);
-    for (let r = 0; r < idx.length; r++) now.fill(sc[r] ?? base, Math.max(0, idx[r]! - start), Math.min(n, r + 1 < idx.length ? idx[r + 1]! - start : n));
     const at = this.paraStarts[paragraph];
     const chars = at !== undefined ? this.story.characters : para.characters;
     const off = at ?? 0;
     let k = 0;
     while (k < n) {
-      if (Math.abs(want[k]! - now[k]!) < 1e-6) {
+      if (Math.abs(want[k]! - base) < 1e-6) {
         k++;
         continue;
       }
       let e = k + 1;
-      while (e < n && want[e] === want[k] && Math.abs(want[e]! - now[e]!) >= 1e-6) e++;
+      while (e < n && want[e] === want[k]) e++;
       if (this.batch && at !== undefined) this.batch.tracking.push([off + k, off + e - 1, want[k]!, 's']);
       else (e - k === 1 ? chars.item(off + k) : chars.itemByRange(off + k, off + e - 1)).horizontalScale = want[k]!;
       k = e;
     }
-    this.lastScale.set(paragraph, signature);
   }
 
-  /** Reset paragraphs to their recorded base scale (before measuring, and on Remove). */
-  resetScale(base: Record<string, number>): void {
-    for (const [p, v] of Object.entries(base)) {
-      const para = this.story.paragraphs.item(Number(p));
-      if (para.isValid) para.texts.item(0).horizontalScale = v;
-    }
-    this.baseScale = { ...base };
-    this.lastScale.clear();
-  }
-  /** Tracking writes made, and paragraphs skipped as unchanged (for timing reports). */
+  /** Tracking writes made (for timing reports). */
   trackingWrites = 0;
-  trackingSkips = 0;
-  /** Where setTracking spends its time (diagnosis). */
-  trackingStats = { readMs: 0, writeMs: 0, countMs: 0 };
 
   /**
-   * Set the paragraph's tracking to base + span units. Only characters whose tracking differs are
-   * written, as runs of equal value: rewriting the whole paragraph on every slider tick made InDesign
-   * recompose all of it (1.5 s per tick in a 12,000-character paragraph). The current tracking is
-   * read from the document (three calls over its style ranges), so Undo cannot leave us out of step.
+   * Set the paragraph's tracking to base + span units, as runs of equal value: a line, then its word spaces painted on
+   * top. The paragraph is at its base when this runs: every bake follows an unbake or a reset to the recorded bases
+   * (previewBody, resetEdited, the whole-story job), so nothing is read back first. Until 2026-12-06 this read the
+   * paragraph's style ranges (three to six calls) to write only what differed, which the live steering needed
+   * (ADR-064); now it only told it what it knew.
    */
   setTracking(paragraph: number, spans: readonly TrackingSpan[]): void {
-    if (!spans.length && !this.trackedNow.has(paragraph)) return;
-    // The same spans as last written in this session: nothing to do, not even a read (three reads per paragraph
-    // and round took 18 s of a 150-paragraph Apply, 2026-10-30). verify() forgets a paragraph whose lines came
-    // back wrong (Undo, edits), so it is read and written again.
-    const signature = spans.map((sp) => `${sp.from}:${sp.to}:${sp.units}`).join(',');
-    if (this.lastSpans.get(paragraph) === signature) {
-      this.trackingSkips++;
-      return;
-    }
-    const st = this.trackingStats;
-    let t0 = Date.now();
+    if (!spans.length) return;
     const para = this.story.paragraphs.item(paragraph);
     const key = String(paragraph);
     const snap = this.storyRanges && this.paraStarts[paragraph] !== undefined ? this.storyRanges : undefined;
@@ -1189,65 +1157,25 @@ export class DomPort implements Port {
     const n = snap ? (this.paraStarts[paragraph + 1] ?? snap.length) - start : Number(para.characters.length);
     if (!(key in this.baseTracking)) this.baseTracking[key] = snap ? this.baseFromRanges(snap, start, n, para) : baseTrackingOf(para);
     const base = this.baseTracking[key]!;
-    const want = new Float64Array(n);
-    for (const s of spans) want.fill(s.units, Math.max(0, s.from), Math.min(n, s.to));
-    // What Flatter wrote last time, unless the paragraph changed since (Undo, edits): its count of style
-    // ranges is a cheap check. Reading every range each tick slowed later writes (2026-10-17).
-    const cached = snap ? undefined : this.written.get(paragraph);
-    const from = snap
-      ? this.trackingFromRanges(snap, start, n, base)
-      : cached && cached.want.length === n && Number(para.textStyleRanges.length) === cached.ranges
-        ? cached.want
-        : this.currentTracking(para, n, base);
-    st.readMs += Date.now() - t0;
-    t0 = Date.now();
     // Story-relative characters when the paragraph's start is known: InDesign resolves "paragraph p, character k"
     // anew on every write, which cost about 3 ms per write in a long story (2026-11-18).
     const at = this.paraStarts[paragraph];
     const chars = at !== undefined ? this.story.characters : para.characters;
     const off = at ?? 0;
     const batch = at !== undefined ? this.batch : undefined;
-    const write = (a: number, e: number, units: number) => {
-      if (batch) batch.tracking.push([off + a, off + e - 1, base + units]);
-      else (e - a === 1 ? chars.item(off + a) : chars.itemByRange(off + a, off + e - 1)).tracking = base + units;
-      this.trackingWrites++;
-    };
-    // Paint the spans in order (a line, then its word spaces on top): a span is written when any of its
-    // characters differs, or when an earlier span painted over it. One write per line plus one per
-    // space, instead of a write per run between spaces.
-    const covered = new Uint8Array(n);
-    let painted: [number, number] | undefined;
+    // Offsets from base as written so far: a span is written when any of its characters differs.
+    const now = new Float64Array(n);
     for (const s of spans) {
       const a = Math.max(0, s.from);
       const e = Math.min(n, s.to);
       if (e <= a) continue;
-      covered.fill(1, a, e);
-      let dirty = !!painted && a >= painted[0] && e <= painted[1];
-      for (let k = a; !dirty && k < e; k++) dirty = want[k] !== from[k];
+      let dirty = false;
+      for (let k = a; !dirty && k < e; k++) dirty = now[k] !== s.units;
       if (!dirty) continue;
-      write(a, e, s.units);
-      if (!painted || a < painted[0] || e > painted[1]) painted = [a, e];
-    }
-    // Characters no span covers go back to the base where they still carry tracking.
-    let k = 0;
-    while (k < n) {
-      if (covered[k] || from[k] === 0) { k++; continue; }
-      let e = k + 1;
-      while (e < n && !covered[e] && from[e] !== 0) e++;
-      write(k, e, 0);
-      k = e;
-    }
-    st.writeMs += Date.now() - t0;
-    t0 = Date.now();
-    this.lastSpans.set(paragraph, signature);
-    if (spans.length) {
-      this.trackedNow.add(paragraph);
-      // Collected writes are not in the text yet: count the style ranges once they are (endWrites).
-      this.written.set(paragraph, { want, ranges: batch ? -1 : Number(para.textStyleRanges.length) });
-      st.countMs += Date.now() - t0;
-    } else {
-      this.trackedNow.delete(paragraph);
-      this.written.delete(paragraph);
+      if (batch) batch.tracking.push([off + a, off + e - 1, base + s.units]);
+      else (e - a === 1 ? chars.item(off + a) : chars.itemByRange(off + a, off + e - 1)).tracking = base + s.units;
+      this.trackingWrites++;
+      now.fill(s.units, a, e);
     }
   }
 
@@ -1272,46 +1200,6 @@ export class DomPort implements Port {
     for (let r = this.rangeAt(snap, start); r < snap.index.length && snap.index[r]! < start + n; r++) values.push(snap.tracking[r]!);
     if (values.length && values.every((v) => v === values[0])) return values[0] || 0;
     return Number(para.appliedParagraphStyle?.tracking) || 0;
-  }
-
-  /** A paragraph's tracking per character, as an offset from base, from the story's ranges (as currentTracking). */
-  private trackingFromRanges(snap: { index: number[]; tracking: number[] }, start: number, n: number, base: number): Float64Array {
-    const out = new Float64Array(n);
-    for (let r = this.rangeAt(snap, start); r < snap.index.length && snap.index[r]! < start + n; r++) {
-      const a = Math.max(0, snap.index[r]! - start);
-      const e = r + 1 < snap.index.length ? snap.index[r + 1]! - start : n;
-      out.fill((snap.tracking[r] ?? base) - base, a, Math.min(n, e));
-    }
-    return out;
-  }
-
-  /** Tracking per character as last written, with the paragraph's style-range count after writing. */
-  private written = new Map<number, { want: Float64Array; ranges: number }>();
-
-  /** The paragraph's tracking per character, as an offset from base, read from its style ranges. */
-  private currentTracking(para: Any, n: number, base: number): Float64Array {
-    const out = new Float64Array(n);
-    const ranges = para.textStyleRanges.everyItem();
-    const idx = asArray(ranges.index).map(Number);
-    const tr = asArray(ranges.tracking).map(Number);
-    const start = Number(para.index);
-    for (let r = 0; r < idx.length; r++) {
-      const a = Math.max(0, idx[r]! - start);
-      const e = r + 1 < idx.length ? idx[r + 1]! - start : n;
-      out.fill((tr[r] ?? base) - base, a, Math.min(n, e));
-    }
-    return out;
-  }
-
-  /** Reset paragraphs to their recorded base tracking (before measuring, and on Remove). */
-  resetTracking(base: Record<string, number>): void {
-    for (const [p, t] of Object.entries(base)) {
-      const para = this.story.paragraphs.item(Number(p));
-      if (para.isValid) para.texts.item(0).tracking = t;
-    }
-    this.baseTracking = { ...base };
-    this.written.clear();
-    this.lastSpans.clear();
   }
 
   /**
@@ -1339,10 +1227,6 @@ export class DomPort implements Port {
       this.baseTracking[key] = baseTrackingOf(para);
       para.texts.item(0).tracking = this.baseTracking[key];
       reset++;
-    }
-    if (reset) {
-      this.written.clear();
-      this.lastSpans.clear();
     }
     return reset;
   }

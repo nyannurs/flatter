@@ -39,8 +39,6 @@ export class ParagraphMetrics {
   private readonly extraPrefix: Float64Array;
   /** Breaks the solver may choose, ascending, ending with n. */
   candidates: number[];
-  /** Breaks a composer might take regardless of our vetoes, ascending, ending with n. */
-  readonly potential: number[];
   private readonly hyphenCountsTowardWidth: boolean;
   /** forcedAt[k] = 1 when items[k] is a forced break (precomputed: item shapes differ, so the property read is megamorphic). */
   private readonly forcedAt: Uint8Array;
@@ -63,7 +61,6 @@ export class ParagraphMetrics {
     this.charPrefix = new Int32Array(this.n + 1);
     this.extraPrefix = new Float64Array(this.n + 1);
     this.candidates = [];
-    this.potential = [];
     this.forcedAt = new Uint8Array(this.n + 1);
     for (let k = 0; k < this.n; k++) {
       const it = items[k]!;
@@ -91,19 +88,10 @@ export class ParagraphMetrics {
       this.glueWidthPrefix[k + 1] = this.glueWidthPrefix[k]! + (it.type === 'glue' ? it.width : 0);
       this.charPrefix[k + 1] =
         this.charPrefix[k]! + (it.type === 'glue' ? 1 : it.type === 'box' && it.text ? [...it.text].length : 0);
-      if (this.isPotentialBreak(k)) this.potential.push(k);
       if (this.isCandidateBreak(k, opts.hyphenation, opts.senseFirst ?? false)) this.candidates.push(k);
     }
     this.candidates.push(this.n);
-    this.potential.push(this.n);
     if (only) this.candidates = [...new Set(only.filter((b) => b >= 0 && b < this.n)), this.n].sort((x, y) => x - y);
-  }
-
-  /** A break a greedy composer could take (we cannot veto it by steering alone). */
-  private isPotentialBreak(k: number): boolean {
-    const it = this.items[k]!;
-    if (it.type === 'glue') return !it.noBreak && this.items[k - 1]?.type === 'box';
-    return it.type === 'penalty';
   }
 
   /** A break the solver is allowed to plan. Correctness rules are never relaxed. */
@@ -139,15 +127,8 @@ export class ParagraphMetrics {
   /** First content item of a line that follows break a. */
   lineStart(a: number): number {
     if (a < 0) return 0;
-    if (a < this.n) return this.startAfter[a + 1]!;
-    let k = a + 1;
-    while (k < this.n) {
-      const it = this.items[k]!;
-      if (it.type === 'box') break;
-      if (it.type === 'penalty' && it.forced) break;
-      k++;
-    }
-    return k;
+    // The DP never extends past the paragraph's end: a start at or beyond n is the end itself.
+    return a < this.n ? this.startAfter[a + 1]! : this.n;
   }
 
   /** One past the last content item of a line ending at break b. */
@@ -201,36 +182,6 @@ export class ParagraphMetrics {
   /** Total width of the glue items in [start, end). */
   glueWidth(start: number, end: number): number {
     return end > start ? this.glueWidthPrefix[end]! - this.glueWidthPrefix[start]! : 0;
-  }
-
-  /**
-   * Smallest visible width the line starting after `a` would have if the
-   * composer broke at any later potential break than `b`. Steering must stay
-   * below this so the composer cannot take one more fragment.
-   */
-  nextInk(a: number, b: number, trackPerChar = 0, trackPerSpace = 0, ligaturesBreak = trackPerChar !== 0): number {
-    if (b >= this.n || this.isForced(b)) return Infinity;
-    const start = this.lineStart(a);
-    let lo = 0;
-    let hi = this.potential.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (this.potential[mid]! <= b) lo = mid + 1;
-      else hi = mid;
-    }
-    let best = Infinity;
-    for (let i = lo; i < this.potential.length; i++) {
-      const p = this.potential[i]!;
-      const end = this.contentEnd(p);
-      const pen = p < this.n ? (this.penaltyAt(p)?.width ?? 0) : 0;
-      // The next fragment would carry the line's tracking too.
-      const tracked =
-        (trackPerChar !== 0 ? trackPerChar * this.trackedChars(start, end) + (ligaturesBreak ? this.trackedExtra(start, end) : 0) : 0) +
-        trackPerSpace * this.glueCount(start, end);
-      best = Math.min(best, this.contentWidth(start, end) + pen + tracked);
-      if (p >= this.n || this.items[p]!.type === 'glue' || this.isForced(p)) break;
-    }
-    return best;
   }
 
   /** Visible text of a line, with a trailing hyphen when the break adds one. */

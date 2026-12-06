@@ -20,6 +20,12 @@ if (existsSync(out) && !process.argv.includes('--force')) {
   process.exit(1);
 }
 
+// The README's version line is typed by hand: a release whose README still names the old version is refused.
+if (!readFileSync(resolve(root, 'README.md'), 'utf8').includes(`Version ${manifest.version} `)) {
+  console.error(`README.md does not say "Version ${manifest.version}": update its version line first.`);
+  process.exit(1);
+}
+
 rmSync(stage, { recursive: true, force: true });
 mkdirSync(stage, { recursive: true });
 for (const f of ['manifest.json', 'index.html', 'icons']) cpSync(resolve(plugin, f), resolve(stage, f), { recursive: true });

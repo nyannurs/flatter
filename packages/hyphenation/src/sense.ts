@@ -83,15 +83,17 @@ export function createSenseRule(language: HyphenLanguage, costs: Partial<SenseCo
     const bw = bare(before);
     if (!b) return null;
 
-    // Numbers and their units (10 kg, 5 %, 12 pt) belong together in every language.
-    if (NUMBER.test(b) && (UNITS.has(a) || UNITS.has(bare(after)) || UNITS.has(after.replace(/[,;:.!?]+$/, "")))) return { cost: c.numberUnit, reason: `"${before} ${after}": number and unit split across lines.` };
+    // Numbers and their units (10 kg, 5 %, 12 pt) belong together in every language. A year that ends a sentence
+    // ("2026. Meter für Meter ...") is no number with a unit: the capitalised word after the full stop starts a new one.
+    const sentenceEnd = /\.$/.test(b) && /^\p{Lu}/u.test(bare(after));
+    if (NUMBER.test(b) && !sentenceEnd && (UNITS.has(a) || UNITS.has(bare(after)) || UNITS.has(after.replace(/[,;:.!?]+$/, "")))) return { cost: c.numberUnit, reason: `"${before} ${after}": number and unit split across lines.` };
     // Dates: 12. März, March 12, März 2026.
     if (german && /^\d{1,2}\.$/.test(b) && DE_MONTHS.has(bare(after))) return { cost: c.date, reason: `"${before} ${after}": date split across lines.` };
     if ((DE_MONTHS.has(bw) || EN_MONTHS.has(bw)) && /^\d{1,4}\.?,?$/.test(a)) return { cost: c.date, reason: `"${before} ${after}": date split across lines.` };
     // Initials: J. S. Bach.
     if (/^\p{Lu}\.$/u.test(b) && /^\p{Lu}/u.test(a)) return { cost: c.initials, reason: `"${before} ${after}": initials separated from the name.` };
-    // Titles and names: Frau Müller, Herr Dr. Schmidt.
-    if (german && DE_TITLES.has(b) && /^\p{Lu}/u.test(bare(after))) return { cost: c.abbreviation, reason: `"${before} ${after}": title separated from the name.` };
+    // Titles and names: Frau Müller, Herr Dr. Schmidt (not "Herr, Müller": the comma ends the clause).
+    if (german && DE_TITLES.has(b) && !endsClause(before) && /^\p{Lu}/u.test(bare(after))) return { cost: c.abbreviation, reason: `"${before} ${after}": title separated from the name.` };
     // First and last name, proper names: two capitalised words in a row, with no punctuation between
     // (checked after the more specific title and suffix rules).
     const name = () =>

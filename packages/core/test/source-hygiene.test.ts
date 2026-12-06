@@ -3,12 +3,13 @@
  * \u2028 through a shell can store the real character instead, which silently
  * breaks regular expressions and strings (this happened three times).
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const ROOT = resolve(import.meta.dirname, '../../..');
-const DIRS = ['packages', 'tools'];
+// Folders that exist only on the author's machine are skipped, so a fresh clone passes too.
+const DIRS = ['packages', 'tools'].filter((d) => existsSync(join(ROOT, d)));
 // Built from code points so this file can never contain the characters it looks for.
 const FORBIDDEN = new RegExp('[' + [0x2028, 0x2029, 0x00ad, 0x00a0, 0x202f, 0x2007, 0x200b, 0xfeff, 0xfffc].map((c) => String.fromCharCode(c)).join('') + ']');
 

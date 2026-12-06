@@ -3,7 +3,7 @@
 # Acceptable = allowed by the Amtliches Regelwerk 2006 (Teil F) AND not misleading. Where § 112 allows two
 # divisions of a consonant + l/r group in foreign words, both points are listed (Pro-g-ramm = Pro-gramm or Prog-ramm).
 # The test applies the length rules (2 letters before, 3 after), so short edge syllables may still be listed here.
-# Written from the rules, not copied from a dictionary: see docs/progress.md for the review status.
+# Written from the rules, not copied from a dictionary.
 # --- Plan §5.1: ambiguous and mis-segmentation cases
 Wachstube	Wachstu-be	ambiguous (Wach-stube / Wachs-tube): only the neutral point
 Staubecken	Staubecken	ambiguous (Stau-becken / Staub-ecken): no safe point

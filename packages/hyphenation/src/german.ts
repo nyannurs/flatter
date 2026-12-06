@@ -99,12 +99,16 @@ export function syllabifyPart(part: string): number[] {
 }
 
 const PREFIXES = [...DE_PREFIXES].sort((a, b) => b.length - a.length);
-/** Plural and derived forms with umlaut: Blatt → Blätt(er), Stand → ständ(ig), Haus → Häus(er). */
+/**
+ * Plural and derived forms with umlaut: Blatt → Blätt(er), Stand → ständ(ig), Haus → Häus(er). Only a vowel followed
+ * by at least one consonant takes the umlaut: a stem ending in its vowel (Auto, Bio, Frau) has no such form.
+ */
 function umlautVariant(stem: string): string | undefined {
   const au = stem.lastIndexOf('au');
   const v = Math.max(stem.lastIndexOf('a'), stem.lastIndexOf('o'), stem.lastIndexOf('u'));
-  if (au >= 0 && au + 1 >= v) return stem.slice(0, au) + 'äu' + stem.slice(au + 2);
-  if (v < 0) return undefined;
+  const consonantAt = (i: number) => i < stem.length && !VOWEL_LETTERS.has(stem[i]!);
+  if (au >= 0 && au + 1 >= v) return consonantAt(au + 2) ? stem.slice(0, au) + 'äu' + stem.slice(au + 2) : undefined;
+  if (v < 0 || !consonantAt(v + 1)) return undefined;
   const map: Record<string, string> = { a: 'ä', o: 'ö', u: 'ü' };
   return stem.slice(0, v) + map[stem[v]!] + stem.slice(v + 1);
 }
@@ -185,7 +189,6 @@ export interface GermanAnalysis {
   joints: number[];
   /** Joints that differ between equally good parses: the word is ambiguous there. */
   ambiguousJoints: number[];
-  /** The lexicon covered the word. */
 }
 
 function syllabifyWithJoints(word: string, joints: number[]): number[] {

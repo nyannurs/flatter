@@ -2,12 +2,25 @@
  * Development channel (dev builds only). Lets a terminal script drive the
  * loaded panel without clicks: write a JSON command to the application label
  * "flatter-dev-command"; the panel answers in "flatter-dev-result".
- * Commands: { "cmd": "ping" }, { "cmd": "selfcheck" }, { "cmd": "alarm-demo" } and { "cmd": "panel-state" } (the
- * compatibility alarm), { "cmd": "recovery" } (automatic re-measure when the lines no longer match the measurements),
- * { "cmd": "ui", "glyph": 2, "save": "name", "load": "name",
- * "delete": true } (the panel's settings, labels and presets; optional actions on them), { "cmd": "preview", "ticks": 10 }
- * (Preview with fixed breaks and slider ticks), { "cmd": "typing", "whole": false } (live typing after Preview, or after
- * Apply to whole story).
+ * Commands (the switch in startDevChannel):
+ *   { "cmd": "ping" }                                  the panel is alive (name, time)
+ *   { "cmd": "selfcheck" }                             run the self-check now; the result and the alarm state
+ *   { "cmd": "alarm-demo" }                            show the compatibility alarm with demo text
+ *   { "cmd": "panel-state" }                           alarm visible?, its text, the status line, the version
+ *   { "cmd": "update", "tag": "v9.9.9" }               show "New version available" for a tag (or the cached one)
+ *   { "cmd": "stick" }                                 mark the panel busy with no work waiting (rescue test, ADR-055)
+ *   { "cmd": "click", "id": "preview" }                send a click to a control; busy before and after, the status
+ *   { "cmd": "diagnostics" }                           the Copy diagnostics text (ADR-057)
+ *   { "cmd": "report" }                                the report as drawn (problems, notes), HTML
+ *   { "cmd": "events", "since": 0 }                    pointer, focus, watcher and tick events after `since` (ms)
+ *   { "cmd": "soak", ... }                             the industrial stress run (soak.ts, ADR-058)
+ *   { "cmd": "forget" }                                clear the dev build's storage (self-check, update, styles)
+ *   { "cmd": "watch" }                                 what the typing watcher costs and whether it runs
+ *   { "cmd": "recovery" }                              automatic re-measure when lines no longer match the measurements
+ *   { "cmd": "ui", "glyph": 2, "tracking": true, "dash": false, "save": "name", "load": "name", "delete": true }
+ *                                                      the panel's settings, labels and Flatter styles; optional actions
+ *   { "cmd": "preview", "ticks": 10 }                  Preview with fixed breaks, then slider ticks
+ *   { "cmd": "typing", "whole": false, "quiet": false } live typing after Preview (whole: after Apply to whole story)
  */
 import { benchLog, DomPort, keptBenchState, removeFlatter } from '@flatter/indesign-adapter';
 import { idleLoop } from './idle.ts';
@@ -23,8 +36,6 @@ const TEXT = [
   'In der Wachstube des alten Rathauses lagen die Druckerzeugnisse der vergangenen Woche auf einem Stapel: Flugblätter, Programmhefte und ein dünnes Verzeichnis der Ausstellungen im Staubecken der ehemaligen Mühle. Niemand hatte sie gelesen. Der Pförtner trank seinen Kaffee mit viel Zucker und wartete auf den Feierabend, während draußen ein Esel geduldig vor der leeren Kiste stand.',
   'Die Rechtschreibreform von 2006 hat das Trennen in einigen Punkten vereinfacht. Das ck bleibt zusammen, das st darf getrennt werden, und bei Zusammensetzungen wie Schifffahrt bleiben alle drei Konsonanten erhalten. Einzelne Vokale am Wortanfang oder am Wortende werden dagegen nicht mehr abgetrennt, weshalb Wörter wie Abend, Ofen oder Biomüll am Zeilenende vollständig stehen bleiben sollten.',
 ];
-
-const yieldToHost = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 export interface DevHooks {
   runSelfCheck: (auto: boolean) => Promise<unknown>;
@@ -201,11 +212,6 @@ async function previewTest(hooks: DevHooks, ticks: number): Promise<unknown> {
   }
 }
 
-/**
- * Live typing (ADR-044) in the loaded panel: Preview (or Apply to whole story), then keystrokes in a hidden document;
- * the panel's own watcher must re-set the edited paragraph after the pause. Measures the re-sets and what watching
- * costs while nothing is typed.
- */
 /** Time spent per DomPort method while `on` (dev test profiles). */
 function profilePort(): { on: boolean; times: Record<string, number> } {
   const prof = { on: false, times: {} as Record<string, number> };
@@ -249,6 +255,11 @@ function afterTyped(story: Any, word: string): number {
   return i < 0 ? text.length : at[i + word.length - 1]! + 1;
 }
 
+/**
+ * Live typing (ADR-044) in the loaded panel: Preview (or Apply to whole story), then keystrokes in a hidden document;
+ * the panel's own watcher must re-set the edited paragraph once the cursor leaves the story. Measures the re-sets and
+ * what watching costs while nothing is typed.
+ */
 async function typingTest(hooks: DevHooks, whole: boolean, quiet = false): Promise<unknown> {
   // quiet: no log lines and no profile, as in the release (log lines reach the UXP Developer Tool and cost time).
   trace.on = !quiet;

@@ -1,4 +1,4 @@
 {
   "extends": "../../../tsconfig.base.json",
-  "include": ["main.ts", "../src/vendor.d.ts"]
+  "include": ["main.ts", "../src/vendor.d.ts", "../../hyphenation/src/vendor.d.ts"]
 }

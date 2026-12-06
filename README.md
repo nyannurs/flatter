@@ -49,7 +49,7 @@ Flatter works in two steps: try your settings on a few paragraphs, then set the 
   - **No repeated first words** and **No dash at line start** keep line starts clean.
 - **Rag**
   - **Aesthetic**: a strict long, short, long, short rhythm. **Functional**: a calm rag tuned for reading, without a fixed rhythm.
-  - **Align line ends exactly**: Flatter nudges letter and word spacing a tiny bit so every line ends exactly where it should. Its limits:
+  - **Align line ends exactly**: Flatter nudges letter and word spacing a tiny bit so every line ends exactly where it should. With the Functional style the checkbox reads **Rescue lines outside the zone**: spacing is only touched where a line would otherwise end outside the rag zone. Its limits:
     - **Letter tracking ±**: how much the letter spacing of a line may change, in thousandths of an em.
     - **Word spaces minimum %** and **maximum %**: how narrow and how wide a word space may get, like InDesign's Justification settings. Flatter keeps neighbouring lines' spacing similar, so the texture stays even.
     - **Glyph scaling ±%** (off by default): the letters may also get a few percent wider or narrower when spacing alone is not enough.
@@ -77,13 +77,13 @@ Unfreeze and Remove rag still work after saving, reopening or editing the docume
 Install the Creative Cloud app from [adobe.com](https://www.adobe.com/creativecloud/desktop-app.html), sign in, open InDesign once, and try again.
 
 **Creative Cloud shows a red "installation failed" message.**
-Check that you have InDesign 2027. Otherwise click **Details** on the message, copy the text, and [send it to me](../../issues/new).
+Check that you have InDesign 2027. Otherwise click **Details** on the message, copy the text, and [send it to me](https://github.com/nyannurs/flatter/issues/new).
 
 **I can't find Flatter in InDesign.**
 Quit InDesign completely and open it again. Then look under **Plug-Ins → Flatter**.
 
 **A pink box appears at the top of the panel.**
-Flatter found something unusual in your InDesign. Press **Copy details** and [send it to me](../../issues/new).
+Flatter found something unusual in your InDesign. Press **Copy details** and [send it to me](https://github.com/nyannurs/flatter/issues/new).
 
 **Some paragraphs are not changed.**
 Centred paragraphs, like headings, are left alone on purpose.
@@ -93,6 +93,9 @@ macOS slows InDesign down when it is in the background (App Nap). Keep InDesign 
 
 **A paragraph is not set exactly.**
 Tabs and right indent tabs are not supported yet. Flatter lists the paragraph under Problems; its rag may be off.
+
+**Something else is odd.**
+Press **Copy diagnostics** at the bottom of the panel: it copies what Flatter did lately and a few facts about your InDesign (no text from your document), ready to paste into [an issue](https://github.com/nyannurs/flatter/issues/new).
 
 ## Uninstall
 
@@ -104,7 +107,7 @@ Open the Creative Cloud app → **Manage Plugins** (in the app's menu or under S
 - Tested on Mac with English InDesign 2027. InDesign 2026, Windows and other InDesign languages should work but are untested.
 - Not on the Adobe Marketplace yet, which is why Creative Cloud shows a warning when you install it.
 - Once a day Flatter asks GitHub whether a newer version exists and then shows **New version available** under its name; click it for the download page. It sends nothing else and never installs anything by itself.
-- Found a bug or have an idea? [Open an issue](../../issues/new).
+- Found a bug or have an idea? [Open an issue](https://github.com/nyannurs/flatter/issues/new).
 
 ## Show me your work
 
@@ -119,12 +122,12 @@ Flatter is free. You may use it for any work, including paid client work, and pa
 <details>
 <summary>For developers</summary>
 
-Requires Node 24 and npm.
+Requires Node 22.18 or newer (24 recommended) and npm.
 
 ```bash
 npm install
 npm test                # unit, property and snapshot tests
-npm run typecheck       # every package and the InDesign test scripts
+npm run typecheck       # every package
 npm run playground      # browser playground with the same solver
 npm run panel           # dev build "Flatter (dev)", runs beside the installed release
 npm run package         # release build → dist/Flatter-<version>.ccx and dist/Flatter.ccx

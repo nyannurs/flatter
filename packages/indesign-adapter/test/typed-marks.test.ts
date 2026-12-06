@@ -52,6 +52,17 @@ describe('typed marks', () => {
     expect(released('the line[\n\n]next')).toEqual(['\n']);
   });
 
+  it('releases only the Shift+Return typed right after Flatter\'s hyphen and break', () => {
+    const { marks, typed, starts, text } = parse('Satzspie[-\n\n]gel');
+    const out = typedMarks(marks, typed, starts);
+    expect(out).toEqual([[text.indexOf('\n') + 1, text.indexOf('\n') + 1]]);
+  });
+
+  it('releases a typed hyphen and the letter before it after a break, and keeps the break', () => {
+    // "E-" typed at the start of a line (the rest of "Mail" was there before): the break stays Flatter's.
+    expect(released('the line[\n][E-]Mail goes on')).toEqual(['E', '-']);
+  });
+
   it('keeps Flatter\'s break after its hyphen when letters were typed between them', () => {
     expect(released('Ver[-ab\n]schiedung')).toEqual(['ab']);
   });

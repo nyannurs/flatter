@@ -1,6 +1,6 @@
 // Bundles the panel.
 //   node packages/panel/build.mjs --dev [--watch]   → dist/dev-panel/ as "Flatter (dev)" (own plugin id, so it runs
-//                                                   beside an installed release); load it with tools/indesign/uxp-load.mjs
+//                                                   beside an installed release); load it with the UXP Developer Tool
 //   node packages/panel/build.mjs --out <file>       → release bundle (packages/panel/package.mjs stages it outside plugin/)
 import { context } from 'esbuild';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -36,6 +36,8 @@ const ctx = await context({
   platform: 'neutral',
   mainFields: ['module', 'main'],
   target: 'es2020',
+  // Drops the dev-only branches (`if (FLATTER_DEV)`) from the release bundle; names stay readable for Copy diagnostics.
+  minifySyntax: true,
   external: ['uxp', 'indesign'],
   define: { FLATTER_DEV: String(dev), FLATTER_VERSION: JSON.stringify(dev ? `${manifest.version}-dev` : manifest.version) },
   logLevel: 'warning',

@@ -26,8 +26,10 @@ export interface FakeOptions {
   frameFrom?: { line: number; measure: number };
   /** Columns of this many lines side by side (a story through many columns); no space before at a column top. */
   columnLines?: number;
-  /** Leave the column ids out of the read-back, as before slots were predicted (for comparison). */
-  hideColumns?: boolean;
+  /** Paragraph indents in points (2026-12-06): `measure` is the column width, the lines are narrower by the indents. */
+  leftIndent?: number;
+  rightIndent?: number;
+  firstLineIndent?: number;
   /** InDesign's "Hyphenate Across Column": false = the last line of a column never hyphenates. */
   hyphenateAcrossColumns?: boolean;
   /** Compounds whose typed hyphen InDesign will not break after (like "master-builder" with hyphenation on). */
@@ -45,14 +47,20 @@ export class FakeInDesign implements Port {
   /** Tracking units per paragraph and character (1/1000 em). */
   tracking = new Map<number, number[]>();
   private texts: string[];
-  private readonly o: Required<Omit<FakeOptions, 'spaceBefore' | 'frameFrom' | 'runs' | 'columnLines' | 'hideColumns' | 'hyphenateAcrossColumns' | 'alignments'>> & { alignments?: string[]; spaceBefore: number; frameFrom?: { line: number; measure: number }; runs?: (LanguageRun[] | undefined)[]; columnLines?: number; hideColumns?: boolean; hyphenateAcrossColumns?: boolean };
+  private readonly o: Required<Omit<FakeOptions, 'spaceBefore' | 'frameFrom' | 'runs' | 'columnLines' | 'hyphenateAcrossColumns' | 'alignments'>> & { alignments?: string[]; spaceBefore: number; frameFrom?: { line: number; measure: number }; runs?: (LanguageRun[] | undefined)[]; columnLines?: number; hyphenateAcrossColumns?: boolean };
   /** Every probe call: the language asked for (undefined = the paragraph's) and the words. */
   probes: { language: string | undefined; words: string[] }[] = [];
 
   constructor(texts: string[], o: FakeOptions) {
     // A copy: bake writes breaks into it, and the caller's texts are reused by other tests.
     this.texts = [...texts];
-    this.o = { size: 10, leading: 13, language: 'German: 2006 Reform', probing: true, tolerance: 0.1, spaceBefore: 0, ...o };
+    this.o = { size: 10, leading: 13, language: 'German: 2006 Reform', probing: true, tolerance: 0.1, spaceBefore: 0, leftIndent: 0, rightIndent: 0, firstLineIndent: 0, ...o };
+  }
+
+  /** The room a line has: the column (or the second frame) minus the indents, the first line also minus its own. */
+  private lineMeasure(storyLine: number, line: number): number {
+    const column = this.o.frameFrom && storyLine >= this.o.frameFrom.line ? this.o.frameFrom.measure : this.o.measure;
+    return column - this.o.leftIndent - this.o.rightIndent - (line === 0 ? this.o.firstLineIndent : 0);
   }
 
   paragraphs(): ParagraphData[] {
@@ -64,9 +72,11 @@ export class FakeInDesign implements Port {
       hyphenWidth: HYPHEN,
       size: this.o.size,
       leading: this.o.leading,
-      measure: this.o.measure,
+      measure: this.o.measure - this.o.leftIndent - this.o.rightIndent,
       columnWidth: this.o.measure,
-      firstLineIndent: 0,
+      firstLineIndent: this.o.firstLineIndent,
+      leftIndent: this.o.leftIndent,
+      rightIndent: this.o.rightIndent,
       spaceBefore: index > 0 ? this.o.spaceBefore : 0,
       spaceAfter: 0,
       ...(this.o.hyphenateAcrossColumns !== undefined ? { hyphenateAcrossColumns: this.o.hyphenateAcrossColumns } : {}),
@@ -147,9 +157,9 @@ export class FakeInDesign implements Port {
         const measure = this.o.frameFrom && storyLine >= this.o.frameFrom.line ? this.o.frameFrom.measure : this.o.measure;
         const x0 = columnLines ? column * (this.o.measure + 10) : 0;
         const slot: LineSlot = {
-          page: 0, baseline, startX: x0, columnLeft: x0, columnRight: x0 + measure, gutter: 10, size: this.o.size,
+          page: 0, baseline, startX: x0 + this.o.leftIndent + (line === 0 ? this.o.firstLineIndent : 0), columnLeft: x0, columnRight: x0 + measure, size: this.o.size,
           ...(this.o.maxLines !== undefined ? { limit: this.o.leading * this.o.maxLines } : bottom !== undefined ? { limit: bottom } : {}),
-          ...(columnLines && !this.o.hideColumns ? { column, columnBounds: [x0, x0 + measure] as [number, number] } : {}),
+          ...(columnLines ? { column, columnBounds: [x0, x0 + measure] as [number, number] } : {}),
         };
         if (start >= chars.length) {
           out.push({ paragraph, line, lastVisible: chars.length, hyphenated: false, slot });
@@ -157,7 +167,7 @@ export class FakeInDesign implements Port {
           y = baseline;
           break;
         }
-        const max = measure;
+        const max = this.lineMeasure(storyLine, line);
         const track = this.tracking.get(paragraph) ?? [];
         // The last line of a column: no line below it fits.
         const lastInColumn = bottom !== undefined && baseline + this.o.leading + 0.3 * this.o.size > bottom;
@@ -174,10 +184,6 @@ export class FakeInDesign implements Port {
       }
     });
     return out;
-  }
-
-  private trackOf(_chars: string[], _k: number): number {
-    return 0;
   }
 
   /** Greedy: the last break that fits within max (+ tolerance). Returns one past the line's last character. */
@@ -211,7 +217,7 @@ export class FakeInDesign implements Port {
         // Hyphenation point before chars[k]?
         const wordEnd = (() => { let e = k; while (e < chars.length && /\p{L}/u.test(chars[e]!)) e++; return e; })();
         const word = chars.slice(wordStart, wordEnd).join('');
-        if (!noHyphen && /^\p{L}+$/u.test(word) && this.o.accepts(word, this.o.language).includes(k - wordStart) && width + HYPHEN + this.trackOf(chars, k) <= limit) best = { end: k, hyphenated: true };
+        if (!noHyphen && /^\p{L}+$/u.test(word) && this.o.accepts(word, this.o.language).includes(k - wordStart) && width + HYPHEN <= limit) best = { end: k, hyphenated: true };
       }
       width += adv(k);
       if (width > limit && best) return best;

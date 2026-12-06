@@ -104,7 +104,6 @@ export function checkSettings(story: Any, only?: { from: number; to: number }): 
 }
 
 function readSettings(story: Any, only?: { from: number; to: number }, storyChecks = true): Check {
-  const doc = story.parent;
   const paras = story.paragraphs;
   const issues: SettingIssue[] = [];
   const alignments = asArray(paras.everyItem().justification).map(String);
@@ -386,6 +385,13 @@ export function scopeSignature(story: Any, scope: { from: number; to: number }):
   try {
     const paras = story.paragraphs;
     const parts = [String(story.length), String(paras.length)];
+    // The frames too (count, and the first frame's bounds and columns): a frame resized between slider ticks changes
+    // every measure, and the ticks kept planning against the old one (audit 2026-12-06). One frame is read; reading all
+    // of them costs too much in a long story (ADR-058).
+    // textContainers is a plain array in UXP (no .item()).
+    const frames = asArray(story.textContainers);
+    const first = frames[0];
+    parts.push(String(frames.length), String(first?.geometricBounds), String(first?.textFramePreferences?.textColumnCount), String(first?.textFramePreferences?.insetSpacing));
     for (let p = scope.from; p <= scope.to; p++) {
       const para = paras.item(p);
       if (!para.isValid) break;
@@ -510,7 +516,7 @@ function bakePreview(live: PreviewSession, settings: ApplySettings, timings: Rec
 }
 
 /** Measure, plan and write the scope's paragraphs (inside an undo step opened by the caller). */
-function previewBody(story: Any, settings: ApplySettings, scope: { from: number; to: number }, fixSettings = true, given?: StoryState, sign = true): { live: PreviewSession; report: PreviewReport } {
+function previewBody(story: Any, settings: ApplySettings, scope: { from: number; to: number }, fixSettings = true, given?: StoryState, sign = true, release = true): { live: PreviewSession; report: PreviewReport } {
   const t0 = Date.now();
   const doc = story.parent;
   const state: StoryState = given ?? readCurrentState(story)?.state ?? { version: 1, settings, originals: {}, storyOriginals: {}, appliedAt: '' };
@@ -518,8 +524,8 @@ function previewBody(story: Any, settings: ApplySettings, scope: { from: number;
   state.set ??= {};
   for (let p = scope.from; p <= scope.to; p++) state.set[String(p)] = 1;
   const tUnbake = Date.now();
-  unbakeScope(story, scope, state);
-  // Teeth and strips of an earlier live preview go: nothing of Flatter's stays in the document but the text.
+  unbakeScope(story, scope, state, undefined, release);
+  // Teeth and strips left by versions before 0.9.5 go: nothing of Flatter's stays in the document but the text.
   removeTeeth(doc, story);
   removeBands(doc, String(story.id));
   const tFix = Date.now();
@@ -537,8 +543,6 @@ function previewBody(story: Any, settings: ApplySettings, scope: { from: number;
     port.saveProbes();
   } finally {
     port.dispose();
-    // The control layer only held the scratch frame: no helper objects stay in the document (ADR-044; audit 2026-12-03).
-    removeEmptyControlLayer(doc);
   }
   const live: PreviewSession = { story, port, session, state, scope, signature: '' };
   const timings: Record<string, number> = { unbake: tFix - tUnbake, fixSettings: tPrep - tFix, prepare: Date.now() - tPrep };
@@ -574,12 +578,13 @@ export function resetEdited(story: Any, settings: ApplySettings | undefined, edi
     // Where the cursor is, counted in the paragraph's text without Flatter's characters.
     let at: { paragraph: number; offset: number } | undefined;
     const cond = story.parent.conditions.itemByName(FROZEN_CONDITION);
-    if (cond.isValid) releaseTyped(story, cond, edited.from, edited.to);
+    // One release over the whole scope (it covers every run), not one per run as well (audit 2026-12-06).
+    const marks = cond.isValid ? releaseTyped(story, cond, scope.from, scope.to).marks : [];
     if (cursor !== undefined) {
       const starts = asArray(story.paragraphs.everyItem().index).map(Number);
       const paragraph = paragraphAt(starts, cursor);
       const start = starts[paragraph]!;
-      const flatter = cursor > start && cond.isValid ? conditionedIn(story.paragraphs.item(paragraph), cond).filter((k) => k < cursor).length : 0;
+      const flatter = cursor > start ? marks.filter((k) => k >= start && k < cursor).length : 0;
       at = { paragraph, offset: cursor - start - flatter };
     }
     // The paragraphs carry Flatter's settings already (a new one from a Return inherits them). Each run on its own: a
@@ -587,7 +592,7 @@ export function resetEdited(story: Any, settings: ApplySettings | undefined, edi
     let out: { live: PreviewSession; report: PreviewReport } | undefined;
     let cursorBreaks: { at: number; hyphen?: boolean }[] | undefined;
     for (const run of runs) {
-      const one = previewBody(story, use, run, false, state, false);
+      const one = previewBody(story, use, run, false, state, false, false);
       if (at && at.paragraph >= run.from && at.paragraph <= run.to) cursorBreaks = one.live.session.bakeList().find((p) => p.index === at!.paragraph)?.breaks ?? [];
       if (!out) out = one;
       else {
@@ -636,17 +641,21 @@ export function resetEdited(story: Any, settings: ApplySettings | undefined, edi
  * `cursor` (a story index) is put back at the same place in the text. Returns the cursor after and what was removed.
  */
 export function stripEdited(story: Any, paragraph: number, cursor?: number): { removed: number; cursor?: number } {
-  const state = readState(story);
+  let state = readState(story);
+  // Paragraphs added or deleted while the panel was closed: the record's numbering is stale, so the paragraphs are
+  // found again first (one read of the text), or another paragraph's base tracking would be written here (audit
+  // 2026-12-06). The cheap count check keeps the usual first keystroke free of that read.
+  if (state?.prints && state.prints.length !== Number(story.paragraphs.length)) state = readCurrentState(story)?.state;
   if (!state || !(state.frozen || state.set?.[String(paragraph)])) return { removed: 0 };
   const cond = story.parent.conditions.itemByName(FROZEN_CONDITION);
   if (!cond.isValid) return { removed: 0 };
   return undoableMode('Flatter: Re-set', 'merge', () => {
-    releaseTyped(story, cond, paragraph, paragraph);
+    const { marks } = releaseTyped(story, cond, paragraph, paragraph);
     const para = story.paragraphs.item(paragraph);
     const start = Number(para.index);
     let offset: number | undefined;
     if (cursor !== undefined && cursor >= start) {
-      const flatter = conditionedIn(para, cond).filter((k) => k < cursor).length;
+      const flatter = marks.filter((k) => k < cursor).length;
       offset = cursor - start - flatter;
     }
     const removed = unbakeScope(story, { from: paragraph, to: paragraph }, state, undefined, false);
@@ -735,16 +744,6 @@ export function storedSettings(story: Any): ApplySettings | undefined {
   return readState(story)?.settings;
 }
 
-/** Remove a story's teeth (and the control layer when it is empty). */
-function removeEmptyControlLayer(doc: Any): void {
-  try {
-    const layer = doc.layers.itemByName(CONTROL_LAYER);
-    if (layer.isValid && Number(layer.pageItems.length) === 0) layer.remove();
-  } catch {
-    /* the layer stays; nothing on it */
-  }
-}
-
 function removeTeeth(doc: Any, story: Any): number {
   const layer = doc.layers.itemByName(CONTROL_LAYER);
   let removed = 0;
@@ -759,7 +758,7 @@ function removeTeeth(doc: Any, story: Any): number {
   return removed;
 }
 
-/** Remove Flatter from a story: teeth, label, and every setting it changed. One undo step. */
+/** Remove Flatter from a story: its line breaks and hyphens, the record, and every setting it changed. One undo step. */
 export function removeFlatter(story: Any): { teethRemoved: number; settingsRestored: number; paragraphsNotFound: number; nothing?: boolean; timings?: Record<string, number> } {
   // Nothing of Flatter's here: no undo step, no label written, the document stays unchanged (audit 2026-12-04).
   if (!readState(story) && !frozenCharactersIn(story)) return { teethRemoved: 0, settingsRestored: 0, paragraphsNotFound: 0, nothing: true };
@@ -801,6 +800,13 @@ export function removeFlatter(story: Any): { teethRemoved: number; settingsResto
       for (const f of asArray(story.textContainers)) if (state.storyOriginals.ignoreWrap?.[String(f.id)]) f.textFramePreferences.ignoreWrap = true;
     }
     story.insertLabel(STORY_LABEL, '');
+    // The condition "Flatter frozen" leaves the Conditional Text panel with the last Flatter story (audit 2026-12-06).
+    try {
+      const cond = doc.conditions.itemByName(FROZEN_CONDITION);
+      if (cond.isValid && withGrep(cond, () => asArray(doc.findGrep()).length === 0)) cond.remove();
+    } catch {
+      /* the condition stays; it is empty */
+    }
     lap('rest');
     return { teethRemoved, settingsRestored, paragraphsNotFound: current?.lost ?? 0, timings };
   }, story.parent);
@@ -842,7 +848,7 @@ export interface WholeStoryProgress {
 
 /**
  * Set whole story as a job of steps (2026-11-26, ADR-036): every paragraph with these settings, written as fixed line
- * breaks (frozen), without the live steering that makes long stories slow (ADR-032). Each `step()` is one InDesign
+ * breaks (frozen), in one pass over the story (ADR-032). Each `step()` is one InDesign
  * script call, so the panel can redraw a progress bar (and offer Cancel) between steps. The first step opens the undo
  * step "Flatter: Set whole story" (unfreeze, settings, measuring, planning); the write chunks and the final check merge
  * into it, so one Cmd+Z undoes everything. Text edited between steps (the document stays usable) stops the job and
@@ -927,8 +933,10 @@ export function startWholeStory(story: Any, settings: ApplySettings = {}): Whole
   const measure = (): void => {
     undoable(WHOLE_STORY_UNDO, () => {
       const doc = story.parent;
-      unfreezeInPlace(story);
-      state = readCurrentState(story)?.state ?? { version: 1, settings, originals: {}, storyOriginals: {}, appliedAt: '' };
+      // The paragraphs found again once; Unfreeze works on that record (it read the text a second time, audit 2026-12-06).
+      const current = readCurrentState(story);
+      unfreezeInPlace(story, current?.state);
+      state = current?.state ?? { version: 1, settings, originals: {}, storyOriginals: {}, appliedAt: '' };
       // Tracking from an earlier rag back to the base first: everything after (settings, measuring, inserting the
       // breaks) is several times slower in text split into thousands of tracking ranges (2026-11-19).
       resetTrackingTo(story, state.tracking);
@@ -938,7 +946,7 @@ export function startWholeStory(story: Any, settings: ApplySettings = {}): Whole
       delete state.set;
       const tFix = Date.now();
       fixSettingsInPlace(story, state);
-      // A live rag (a preview) gives way: its teeth and strips go, its tracking is reset before measuring.
+      // Teeth and strips left by versions before 0.9.5 go.
       removeTeeth(doc, story);
       removeBands(doc, String(story.id));
       port = new DomPort(doc, story);
@@ -1013,7 +1021,8 @@ export function startWholeStory(story: Any, settings: ApplySettings = {}): Whole
       breaks = writes.breaks.length;
       trackingWrites = writes.tracking.length;
       expectedLength = Number(story.characters.length);
-      saveState(story, state!, port!);
+      // The fingerprints ignore Flatter's characters, so the ones read when the job started still hold (2026-12-06).
+      saveState(story, state!, port!, true);
       Object.assign(timings, { measure: tPrep - tPrepared, prepare: tPlan - tPrep, plan: Date.now() - tPlan });
     }, story.parent);
     phase = chunks.length ? 'writing' : 'checking';
@@ -1069,7 +1078,7 @@ export function startWholeStory(story: Any, settings: ApplySettings = {}): Whole
       }
       const hyphens = list.reduce((s, p) => s + p.breaks.filter((b) => b.hyphen).length, 0);
       state!.frozen = { at: new Date().toISOString(), breaks, hyphens };
-      saveState(story, state!, port!);
+      saveState(story, state!, port!, true);
       Object.assign(timings, { trackingWrites, chunks: chunks.length, check: Date.now() - tCheck });
       return { paragraphs: list.length, lines, breaks, hyphens, missed, ms: Date.now() - t0, timings };
     }, story.parent);
@@ -1277,9 +1286,10 @@ function removeMarked(story: Any, cond: Any, from?: number, to?: number): number
   app.insertLabel(REMOVE_LABEL, JSON.stringify({ doc: Number(story.parent.id), story: Number(story.id), name: String(cond.name), ...(from !== undefined && to !== undefined ? { from, to } : {}) }));
   try {
     const r = String(app.doScript(REMOVE_SCRIPT, id.ScriptLanguage.JAVASCRIPT, [], id.UndoModes.AUTO_UNDO, 'Flatter'));
-    return r.startsWith('!') ? 0 : Number(r) || 0;
-  } catch {
-    return 0;
+    // A failure is not "nothing found" (audit 2026-12-06): old breaks left in place would be measured as the designer's
+    // and new ones written on top. The error ends the step, which rolls back.
+    if (r.startsWith('!')) throw new Error(`Flatter could not remove its line breaks: ${r.slice(1)}`);
+    return Number(r) || 0;
   } finally {
     app.insertLabel(REMOVE_LABEL, '');
   }
@@ -1325,33 +1335,37 @@ const REMOVE_SCRIPT = [
  * (a re-set, Preview, Unfreeze, Remove, Apply to whole story again), the marked characters the designer typed lose the
  * mark (`typedMarks`). Paragraphs `from`..`to`, or the whole story without them (ADR-063). Marks are found in one
  * ExtendScript call: from the panel, a whole story's thousands of found characters took seconds to read one by one.
+ * Returns what was released and the story indices of the marks that are Flatter's own (callers count them instead of
+ * finding them again, 2026-12-06).
  */
-function releaseTyped(story: Any, cond: Any, from?: number, to?: number): number {
+function releaseTyped(story: Any, cond: Any, from?: number, to?: number): { released: number; marks: number[] } {
   const id = indesign();
   const app = id.app;
   app.insertLabel(MARKS_LABEL, JSON.stringify({ doc: Number(story.parent.id), story: Number(story.id), name: String(cond.name), ...(from !== undefined && to !== undefined ? { from, to } : {}) }));
   let found = '';
   try {
     found = String(app.doScript(MARKS_SCRIPT, id.ScriptLanguage.JAVASCRIPT));
-  } catch {
-    return 0;
   } finally {
     app.insertLabel(MARKS_LABEL, '');
   }
-  if (!found || found.startsWith('!')) return 0;
+  // A failure must not pass as "nothing typed" (audit 2026-12-06): a typed hyphen would then be removed as Flatter's.
+  if (found.startsWith('!')) throw new Error(`Flatter could not read its marks: ${found.slice(1)}`);
   const [typedPart = '', markPart = ''] = found.split('|');
   const typed = typedPart ? typedPart.split(';').map((r) => r.split(',').map(Number) as [number, number]) : [];
   const marks = markPart ? markPart.split(';').map((m) => ({ at: Number(m.slice(1)), ch: m[0] === 'h' ? '-' : '\n' })) : [];
-  if (!typed.length && !marks.length) return 0;
+  const flatter = marks.map((m) => m.at);
+  // No typed letters does not mean nothing typed: a "-\n" typed right after Flatter's break is two marks on their own.
+  if (!marks.length) return { released: 0, marks: flatter };
   const starts = asArray(story.paragraphs.everyItem().index).map(Number);
   const release = typedMarks(marks, typed, starts);
-  if (!release.length) return 0;
+  if (!release.length) return { released: 0, marks: flatter };
   // UXP refuses an empty list of conditions; ExtendScript takes it (2026-12-03).
   app.insertLabel(RELEASE_LABEL, JSON.stringify({ doc: Number(story.parent.id), story: Number(story.id), ranges: release, name: FROZEN_CONDITION }));
   try {
-    return Number(app.doScript(RELEASE_SCRIPT, id.ScriptLanguage.JAVASCRIPT, [], id.UndoModes.AUTO_UNDO, 'Flatter')) || 0;
-  } catch {
-    return 0;
+    const released = Number(app.doScript(RELEASE_SCRIPT, id.ScriptLanguage.JAVASCRIPT, [], id.UndoModes.AUTO_UNDO, 'Flatter')) || 0;
+    // Flatter's own marks: the ones outside the released ranges.
+    const keep = flatter.filter((k) => !release.some(([a, b]) => k >= a && k <= b));
+    return { released, marks: keep };
   } finally {
     app.insertLabel(RELEASE_LABEL, '');
   }
@@ -1415,18 +1429,6 @@ const RELEASE_SCRIPT = [
   '}',
   'n;',
 ].join('\n');
-
-/**
- * Story positions of the characters of this paragraph that carry the condition (Flatter's fixed breaks and hyphens).
- * findGrep on a paragraph finds them all; on a range of characters it found only the first (2026-12-02).
- */
-function conditionedIn(paragraph: Any, cond: Any): number[] {
-  try {
-    return withGrep(cond, () => asArray(paragraph.findGrep()).map((t: Any) => Number(t.index)));
-  } catch {
-    return [];
-  }
-}
 
 /** Unfreeze: remove the fixed line breaks and hyphens Freeze inserted. One undo step. Apply again afterwards. */
 export function unfreezeFlatter(story: Any): number {

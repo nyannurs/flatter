@@ -59,13 +59,14 @@ export const AMBIGUOUS: Record<'de' | 'en', readonly string[][]> = {
   ],
 };
 
-/** English divisions that mislead the reader (plan §5.1). Index = break before word[index]. */
+/**
+ * English divisions that mislead the reader (plan §5.1). Index = break before word[index]. Base forms only: inflected
+ * forms (therapists, legends, reinstated) are found through the endings in classify.ts.
+ */
 export const MISLEADING_EN: Record<string, readonly number[]> = {
   therapist: [3], // the-rapist
-  therapists: [3],
   manslaughter: [4], // mans-laughter
   legend: [3], // leg-end
-  legends: [3],
   reinstate: [4], // rein-state
   earnest: [3], // ear-nest
   father: [3], // fat-her

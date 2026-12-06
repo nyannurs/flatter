@@ -1,9 +1,8 @@
 /**
- * Where planned lines will sit (2026-11-18). Teeth used to go to the slots a paragraph's lines had before planning;
- * when an earlier paragraph gained or lost a line, every later line moved and its tooth sat one line off until the
- * next read-back. In a story through many columns that cost about one round per column, and a long story ran out of
- * rounds with half its lines off plan. Here the planned lines are poured into the columns in story order instead:
- * the same columns, first baselines and gaps between paragraphs as read back, the planned number of lines.
+ * Where planned lines will sit (2026-11-18). The slots a paragraph's lines had before planning are stale as soon as an
+ * earlier paragraph gains or loses a line: every later line moves. Here the planned lines are poured into the columns
+ * in story order instead: the same columns, first baselines and gaps between paragraphs as read back, the planned
+ * number of lines. The column-end rule (no hyphen on a column's last line) is planned from these predicted positions.
  * Pure: no InDesign APIs, tested in Node.
  */
 import { textArea } from './geometry.ts';

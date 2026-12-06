@@ -29,10 +29,6 @@ export interface PlannedLine {
   gap: number;
   /** Width the solver aimed for. */
   targetWidth: number;
-  /** Maximum width to impose on the composer (planned ink width + steering margin). */
-  steerWidth: number;
-  /** Extra width the composer would need to take one more fragment. Infinity on the last line. */
-  slack: number;
   /** Tracking (Laufweite) applied to this line in 1/1000 em; 0 when untouched. */
   tracking: number;
   /** Tracking added to each word space inside the line, in 1/1000 em; 0 when untouched (ADR-015). */
@@ -61,7 +57,6 @@ export type ViolationKind =
   | 'dash-start'
   | 'staircase'
   | 'phase-flipped'
-  | 'tight-steering'
   | 'tracking'
   | 'tracking-limit';
 

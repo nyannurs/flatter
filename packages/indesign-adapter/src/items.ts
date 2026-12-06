@@ -211,7 +211,7 @@ function letterCore(local: readonly string[]): { lead: number; core: string; at:
  * Merge our classification with the points InDesign accepts (spike S3):
  * - InDesign accepts it and we rate it A/B: keep our class (usable in Safe mode).
  * - InDesign accepts it, we rate it C or never proposed it: class C (Normal mode only, but a potential break).
- * - InDesign accepts it and we veto it (X): X. The composer could still take it, so steering must know.
+ * - InDesign accepts it and we veto it (X): X. The composer could still take it, so the plan must know the point exists.
  * - InDesign refuses it: dropped; the composer can never break there.
  * Without probe data (indesign undefined) our classification is used as is (predict and verify).
  */
