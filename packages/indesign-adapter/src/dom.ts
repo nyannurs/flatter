@@ -281,11 +281,28 @@ function undoableMode<T>(name: string, mode: 'entire' | 'merge', fn: () => T, do
   let failed = false;
   id.app.doScript(
     () => {
+      // No screen redraw until the step is done (2026-12-05): between taking the old breaks out and writing the new ones
+      // the text flows on its own for a moment, and InDesign showed that, large stretches flickering white after big
+      // slider moves. One redraw at the end shows the finished result.
+      const prefs = id.app.scriptPreferences;
+      let redraw: boolean | undefined;
+      try {
+        redraw = !!prefs.enableRedraw;
+        prefs.enableRedraw = false;
+      } catch {
+        redraw = undefined;
+      }
       try {
         result = inPoints(fn);
       } catch (e) {
         error = e;
         failed = true;
+      } finally {
+        try {
+          if (redraw !== undefined) prefs.enableRedraw = redraw;
+        } catch {
+          /* read-only in this InDesign */
+        }
       }
     },
     id.ScriptLanguage.UXPSCRIPT,
@@ -303,11 +320,16 @@ function undoableMode<T>(name: string, mode: 'entire' | 'merge', fn: () => T, do
   return result as T;
 }
 
-function saveState(story: Any, state: StoryState, port: DomPort): void {
+/**
+ * Store the story's record. `keepPrints`: a slider tick, whose text is the text measured (previewIsStale checked it):
+ * the paragraph fingerprints stay as they are instead of reading every paragraph of the story again, which took over a
+ * second per tick in a story through a 184-page document (2026-12-05).
+ */
+function saveState(story: Any, state: StoryState, port: DomPort, keepPrints = false): void {
   if (Object.keys(port.baseTracking).length) state.tracking = { ...state.tracking, ...port.baseTracking };
   if (Object.keys(port.baseScale).length) state.scale = { ...state.scale, ...port.baseScale };
   state.appliedAt = new Date().toISOString();
-  state.prints = paragraphPrints(story);
+  if (!keepPrints || !state.prints) state.prints = paragraphPrints(story);
   story.insertLabel(STORY_LABEL, JSON.stringify(state));
 }
 
@@ -381,7 +403,12 @@ export function scopeSignature(story: Any, scope: { from: number; to: number }):
  * Take Flatter's fixed line breaks and hyphens out of these paragraphs and put their tracking and scale back to the
  * recorded bases. Paragraph numbers do not change (forced line breaks are not paragraph returns).
  */
-function unbakeScope(story: Any, scope: { from: number; to: number }, state: StoryState | undefined): number {
+function unbakeScope(story: Any, scope: { from: number; to: number }, state: StoryState | undefined, timings?: Record<string, number>, release = true): number {
+  let t = Date.now();
+  const lap = (name: string) => {
+    if (timings) timings[name] = Date.now() - t;
+    t = Date.now();
+  };
   for (let p = scope.from; p <= scope.to; p++) {
     const para = story.paragraphs.item(p);
     if (!para.isValid) break;
@@ -390,17 +417,22 @@ function unbakeScope(story: Any, scope: { from: number; to: number }, state: Sto
     if (t !== undefined) para.texts.item(0).tracking = t;
     if (v !== undefined) para.texts.item(0).horizontalScale = v;
   }
+  lap('unbakeTracking');
   const cond = story.parent.conditions.itemByName(FROZEN_CONDITION);
   if (!cond.isValid) return 0;
   const last = Math.min(scope.to, Number(story.paragraphs.length) - 1);
   if (last < scope.from) return 0;
-  // Marked characters the designer typed keep their place (ADR-063).
-  releaseTyped(story, cond, scope.from, last);
-  return removeByCondition(story.paragraphs.itemByRange(scope.from, last).texts.item(0), cond);
+  // Marked characters the designer typed keep their place (ADR-063). A slider tick skips this: its text is the text the
+  // preview wrote (previewIsStale checked it), so nothing typed can carry the mark.
+  if (release) releaseTyped(story, cond, scope.from, last);
+  lap('unbakeRelease');
+  const removed = removeMarked(story, cond, scope.from, last);
+  lap('unbakeRemove');
+  return removed;
 }
 
 /** Plan with these settings and write the breaks, tracking and scale of the scope's paragraphs, then read them back. */
-function bakePreview(live: PreviewSession, settings: ApplySettings, timings: Record<string, number>, sign = true): PreviewReport {
+function bakePreview(live: PreviewSession, settings: ApplySettings, timings: Record<string, number>, sign = true, tick = false): PreviewReport {
   const t0 = Date.now();
   const { story, port, session } = live;
   session.plan(settings);
@@ -468,10 +500,12 @@ function bakePreview(live: PreviewSession, settings: ApplySettings, timings: Rec
   }
   Object.assign(timings, { plan: tPlan - t0, write: tWrite - tPlan, read: Date.now() - tWrite });
   const tSave = Date.now();
-  saveState(story, live.state, port);
+  saveState(story, live.state, port, tick);
+  timings.save = Date.now() - tSave;
+  const tSign = Date.now();
   // A re-set while typing needs no signature (slider ticks compare it; a re-set makes the next tick measure again).
   if (sign) live.signature = scopeSignature(story, live.scope);
-  timings.save = Date.now() - tSave;
+  timings.sign = Date.now() - tSign;
   return { result, lines, missed, ms: 0, timings };
 }
 
@@ -599,13 +633,19 @@ export function resetEdited(story: Any, settings: ApplySettings | undefined, edi
  */
 export function previewUpdate(live: PreviewSession, settings: ApplySettings, firstOfDrag: boolean): PreviewReport {
   const t0 = Date.now();
-  return undoableMode('Flatter: Adjust', firstOfDrag ? 'entire' : 'merge', () => {
+  let tEnd = 0;
+  const report = undoableMode('Flatter: Adjust', firstOfDrag ? 'entire' : 'merge', () => {
     const tUnbake = Date.now();
-    unbakeScope(live.story, live.scope, live.state);
-    const timings: Record<string, number> = { unbake: Date.now() - tUnbake };
-    const report = bakePreview(live, settings, timings);
-    return { ...report, ms: Date.now() - t0 };
+    const timings: Record<string, number> = { enter: tUnbake - t0 };
+    unbakeScope(live.story, live.scope, live.state, timings, false);
+    timings.unbake = Date.now() - tUnbake;
+    const r = bakePreview(live, settings, timings, true, true);
+    tEnd = Date.now();
+    return r;
   }, live.story.parent);
+  // What InDesign did after the script's last line (finishing the undo step, recomposing, redrawing).
+  report.timings.exit = Date.now() - tEnd;
+  return { ...report, ms: Date.now() - t0 };
 }
 
 /** App label that passes the paragraph range to LOOSE_SCRIPT. */
@@ -1047,13 +1087,13 @@ function unfreezeInPlace(story: Any, given?: StoryState): number {
   // Text copied out of a Flatter story carries its breaks and hyphens but no record: Remove takes them out too.
   // Marked characters the designer typed keep their place: only Flatter's own go (ADR-063).
   if (cond.isValid) releaseTyped(story, cond);
-  if (cond.isValid && !state) removed = removeByCondition(story, cond);
+  if (cond.isValid && !state) removed = removeMarked(story, cond);
   if (cond.isValid && (state?.frozen || state?.baked)) {
     // Tracking back to each paragraph's base first: removing characters from text split into thousands of tracking
     // ranges cost about 30 ms each, from whole paragraphs a few (2026-11-19).
     resetTrackingTo(story, state.tracking);
     resetScaleTo(story, state.scale);
-    removed = removeByCondition(story, cond);
+    removed = removeMarked(story, cond);
   }
   // The per-character fallback only for a frozen story whose GREP change removed nothing: it reads every '-' and
   // line break, and ran for every story once the condition existed in a document (2026-11-26).
@@ -1190,21 +1230,58 @@ function frozenCharactersIn(story: Any): boolean {
 }
 
 /**
- * Remove every character of this text (a story or a range) that carries the condition, with one GREP change. Returns
- * how many characters went, or 0 when the change did not run.
+ * Remove Flatter's characters (breaks and hyphens carrying the condition) from paragraphs from..to, or the whole story,
+ * in one ExtendScript call (2026-12-05): from the panel, saving and restoring the Find/Change settings one by one took
+ * most of the 0.13 s this cost on every slider tick. Find/Change options pinned and everything restored as in withGrep.
+ * Returns the number of characters removed.
  */
-function removeByCondition(text: Any, cond: Any): number {
-  const before = Number(text.characters.length);
+function removeMarked(story: Any, cond: Any, from?: number, to?: number): number {
+  const id = indesign();
+  const app = id.app;
+  app.insertLabel(REMOVE_LABEL, JSON.stringify({ doc: Number(story.parent.id), story: Number(story.id), name: String(cond.name), ...(from !== undefined && to !== undefined ? { from, to } : {}) }));
   try {
-    return withGrep(cond, (app) => {
-      app.changeGrepPreferences.changeTo = '';
-      text.changeGrep();
-      return before - Number(text.characters.length);
-    });
+    const r = String(app.doScript(REMOVE_SCRIPT, id.ScriptLanguage.JAVASCRIPT, [], id.UndoModes.AUTO_UNDO, 'Flatter'));
+    return r.startsWith('!') ? 0 : Number(r) || 0;
   } catch {
     return 0;
+  } finally {
+    app.insertLabel(REMOVE_LABEL, '');
   }
 }
+
+const REMOVE_LABEL = 'flatter-remove-job';
+const REMOVE_SCRIPT = [
+  `var job = eval('(' + app.extractLabel('${REMOVE_LABEL}') + ')');`,
+  'var out = "!";',
+  'var opts = app.findChangeGrepOptions, saved = {};',
+  "var pin = ['includeLockedStoriesForFind', 'includeLockedLayersForFind', 'includeHiddenLayers', 'includeMasterPages', 'includeFootnotes'];",
+  'var findBefore = app.findGrepPreferences.properties, changeBefore = app.changeGrepPreferences.properties;',
+  'try {',
+  '  var doc = app.documents.itemByID(job.doc);',
+  '  var story = doc.stories.itemByID(job.story);',
+  '  var cond = doc.conditions.itemByName(job.name);',
+  '  for (var i = 0; i < pin.length; i++) { try { saved[pin[i]] = opts[pin[i]]; opts[pin[i]] = true; } catch (e) {} }',
+  '  var text = story;',
+  '  if (job.from !== undefined) { var last = Math.min(job.to, story.paragraphs.length - 1); text = story.paragraphs.itemByRange(job.from, last).texts.item(0); }',
+  '  var before = story.characters.length;',
+  '  app.findGrepPreferences = NothingEnum.NOTHING;',
+  '  app.changeGrepPreferences = NothingEnum.NOTHING;',
+  "  app.findGrepPreferences.findWhat = '[\\\\n-]';",
+  '  app.findGrepPreferences.appliedConditions = [cond];',
+  "  app.changeGrepPreferences.changeTo = '';",
+  '  text.changeGrep();',
+  '  out = String(before - story.characters.length);',
+  '} catch (e) {',
+  '  out = "!" + e;',
+  '} finally {',
+  '  app.findGrepPreferences = NothingEnum.NOTHING;',
+  '  app.changeGrepPreferences = NothingEnum.NOTHING;',
+  '  for (var f in findBefore) { try { app.findGrepPreferences[f] = findBefore[f]; } catch (e) {} }',
+  '  for (var c in changeBefore) { try { app.changeGrepPreferences[c] = changeBefore[c]; } catch (e) {} }',
+  '  for (var key in saved) { try { opts[key] = saved[key]; } catch (e) {} }',
+  '}',
+  'out;',
+].join('\n');
 
 /**
  * Text typed right after one of Flatter's fixed breaks takes its condition (i60-condition-inherit, 2026-12-03): a typed

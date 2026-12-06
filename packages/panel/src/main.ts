@@ -420,8 +420,9 @@ function readEm(story: Any | undefined): { measure: number; size: number } | und
   }
 }
 
-// --- Presets (2026-12-02): named settings kept on this computer (localStorage). ----------------------------------
+// --- Flatter styles (presets until 2026-12-06): named settings kept on this computer (localStorage). -------------
 
+// The storage key keeps its old name: Flatter styles saved as presets stay where they are.
 const PRESETS_KEY = 'flatter-presets';
 
 function loadPresets(): Record<string, ApplySettings> {
@@ -438,7 +439,7 @@ function storePresets(p: Record<string, ApplySettings>): boolean {
     localStorage.setItem(PRESETS_KEY, JSON.stringify(p));
     return true;
   } catch {
-    setStatus('Presets could not be saved on this computer.', 'bad');
+    setStatus('Flatter styles could not be saved on this computer.', 'bad');
     return false;
   }
 }
@@ -460,7 +461,7 @@ function showPresets(selected?: string): void {
 function savePreset(): void {
   const name = String($('presetName').value ?? '').trim();
   if (!name) {
-    setStatus('Type a name for the preset first.', 'bad');
+    setStatus('Type a name for the Flatter style first.', 'bad');
     return;
   }
   const presets = loadPresets();
@@ -470,7 +471,7 @@ function savePreset(): void {
   showPresets(name);
   state.preset = name;
   $('presetName').value = '';
-  setStatus(`Preset "${name}" saved`, 'ok');
+  setStatus(`Flatter style "${name}" saved`, 'ok');
 }
 
 function loadPreset(): void {
@@ -480,7 +481,7 @@ function loadPreset(): void {
   state.preset = name;
   $('presetDelete').disabled = false;
   settingsToUI(preset);
-  setStatus(`Preset "${name}"`, 'ok');
+  setStatus(`Flatter style "${name}"`, 'ok');
   onInput();
 }
 
@@ -492,7 +493,7 @@ function deletePreset(): void {
   if (!storePresets(presets)) return;
   state.preset = undefined;
   showPresets();
-  setStatus(`Preset "${name}" deleted`, 'ok');
+  setStatus(`Flatter style "${name}" deleted`, 'ok');
 }
 
 /** Shape ↔ Sense (ADR-025): what the slider position means. */
@@ -1103,14 +1104,26 @@ function onInput(): void {
   state.tickTimer = later(tick, DEBOUNCE_MS);
 }
 
+/** Where each slider tick's time went, for the dev channel (2026-12-05: ticks of 0.3–2.2 s in a 184-page document). */
+const tickTrace: { at: number; total: number; parts: Record<string, number> }[] = [];
+
 function tick(): void {
+  const tStart = Date.now();
+  const parts: Record<string, number> = {};
+  let tLap = tStart;
+  const lap = (name: string) => {
+    parts[name] = Date.now() - tLap;
+    tLap = Date.now();
+  };
   const story = workingStory();
+  lap('story');
   if (!story) return;
   if (state.busy) {
     state.pending = true;
     return;
   }
   flushTyping();
+  lap('flushTyping');
   // After a failed Preview, sliders do not retry (each retry would freeze InDesign again).
   if (state.failed && state.failed.storyId === storyKey(story)) return;
   try {
@@ -1118,7 +1131,10 @@ function tick(): void {
       apply(state.live && state.storyId === storyKey(story) ? 'slider on another selection' : 'slider on a new story');
       return;
     }
-    if (previewIsStale(state.live)) {
+    lap('scope');
+    const stale = previewIsStale(state.live);
+    lap('staleCheck');
+    if (stale) {
       // The text or its formatting changed since Flatter wrote it: measure again first.
       state.live = undefined;
       apply('re-measure after an edit (slider)');
@@ -1136,6 +1152,8 @@ function tick(): void {
     }
     const t0 = Date.now();
     const report = previewUpdate(state.live, settings, !state.dragging);
+    lap('previewUpdate');
+    for (const [k, v] of Object.entries(report.timings ?? {})) parts[`  ${k}`] = v;
     state.written = key;
     // Flatter's own writes are not typing.
     if (state.watch) resetBaseline(state.watch);
@@ -1144,6 +1162,9 @@ function tick(): void {
     state.lastAction = 'slider';
     state.lines = report.lines;
     render(report.result, state.lastTickMs);
+    lap('render');
+    tickTrace.push({ at: tStart, total: Date.now() - tStart, parts });
+    if (tickTrace.length > 50) tickTrace.shift();
     state.verifyTimer?.cancel();
     state.verifyTimer = later(() => {
       state.dragging = false;
@@ -1703,9 +1724,33 @@ function copyDiagnostics(): void {
   }
 }
 
+/**
+ * Every press, release, click and focus change the panel receives, with whether it was busy (2026-12-05: clicks that
+ * sometimes need a second try). A press without a click after it means the panel got the press but the control did
+ * not act; no press at all means InDesign never handed the click to the panel. The last 200, for the dev channel; the
+ * presses also go to Copy diagnostics.
+ */
+const pointerTrace: { at: number; type: string; id: string; busy: boolean; job: boolean; x?: number; y?: number }[] = [];
+
+function tracePointer(e: Any): void {
+  try {
+    let el = e?.target;
+    while (el && !el.id && el.parentElement) el = el.parentElement;
+    const id = String(el?.id ?? (e?.target === window ? 'window' : e?.target?.tagName ?? '?'));
+    pointerTrace.push({ at: Date.now(), type: String(e?.type), id, busy: !!state.busy, job: !!state.job, ...(typeof e?.clientX === 'number' ? { x: Math.round(e.clientX), y: Math.round(e.clientY) } : {}) });
+    if (pointerTrace.length > 200) pointerTrace.shift();
+    if (e?.type === 'pointerdown') diag.add('action', `press ${id}${state.busy ? ' (busy)' : ''}`);
+    else if (e?.type === 'focus' || e?.type === 'blur') diag.add('note', `panel ${e.type}`);
+  } catch {
+    /* never in the way of the click itself */
+  }
+}
+
 function init(): void {
   // Capture: before any control's own handler.
   for (const name of ['click', 'input', 'change']) document.addEventListener(name, rescue, true);
+  for (const name of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click']) document.addEventListener(name, tracePointer, true);
+  for (const name of ['focus', 'blur']) window.addEventListener(name, tracePointer);
   // Measuring documents carry the build's name: the release and the dev panel never close each other's (audit 2026-12-04).
   setBenchOwner(typeof FLATTER_DEV !== 'undefined' && FLATTER_DEV ? 'flatter-dev' : 'flatter');
   // A measuring document left open (a reload of the panel) closes now (2026-12-03).
@@ -1723,8 +1768,11 @@ function init(): void {
   } catch {
     /* plain new documents */
   }
+  // Sliders set the text when they are let go (2026-12-05); while one moves only its label follows. Setting the text on
+  // every move kept the panel busy for most of a drag, and a release that arrived meanwhile could be lost: the slider
+  // then stayed stuck as if still held (designer's 184-page document), and the next click only ended that drag.
   for (const id of ['zone', 'band', 'maxHyph', 'senseBal', 'trackMax', 'wordMin', 'wordMax', 'glyphMax']) {
-    $(id).addEventListener('input', onInput);
+    $(id).addEventListener('input', syncLabels);
     $(id).addEventListener('change', onInput);
   }
   for (const id of ['phase', 'mode', 'hyphenation', 'sense', 'continuous', 'tracking', 'ruleRepeat', 'ruleDash']) $(id).addEventListener('change', onInput);
@@ -1796,6 +1844,7 @@ function init(): void {
         devCursor = cursor;
       },
       diagnostics: () => diagnosticsText(),
+      events: (since = 0) => [...pointerTrace.filter((t) => t.at > since), ...tickTrace.filter((t) => t.at > since).map((t) => ({ ...t, type: 'tick' }))],
       toggle: (id: string) => {
         // A click, as the designer does: Spectrum's checkbox toggles itself and sends its own change event.
         const el = $(id);

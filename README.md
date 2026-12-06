@@ -33,7 +33,7 @@ Flatter works in two steps: try your settings on a few paragraphs, then set the 
 
 1. **Click into a text frame** (or put the cursor in the text).
 2. Press **Preview**. Flatter sets up to five paragraphs (or the paragraphs you selected) right in your text.
-3. **Adjust** the settings from top to bottom. The previewed paragraphs change as you drag.
+3. **Adjust** the settings from top to bottom. The previewed paragraphs change each time you let go of a slider.
 4. Press **Apply to whole story**. Flatter sets every paragraph with these settings. Long stories show a progress bar; you can keep working in InDesign or press **Cancel**.
 5. **Keep editing.** While the Flatter panel is open and your cursor is in the story, Flatter re-sets the paragraph you typed in about a third of a second after you stop typing. A Return, a paste or a deletion across paragraphs works too.
 
@@ -41,7 +41,7 @@ Flatter works in two steps: try your settings on a few paragraphs, then set the 
 
 ### The settings
 
-- **Presets** (at the top): save your settings under a name and pick them again later.
+- **Flatter styles** (at the top): save your settings under a name and pick them again later.
 - **Hyphenation**
   - **Safe** or **Normal**: Safe only divides words where the division is clearly right. Normal also allows divisions that are correct but less elegant.
   - **Hyphens in a row**: at most 1 to 3 hyphenated lines in a row.

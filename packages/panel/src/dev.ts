@@ -52,6 +52,8 @@ export interface DevHooks {
   click: (id: string) => unknown;
   /** The Copy diagnostics text (ADR-057). */
   diagnostics: () => string;
+  /** Pointer, click and focus events the panel received after `since` (ms), for the click test (2026-12-05). */
+  events: (since?: number) => unknown[];
   /** Stress run (soak.ts): change a checkbox as a click does; whether Apply to whole story is running. */
   toggle: (id: string) => void;
   jobRunning: () => boolean;
@@ -79,6 +81,7 @@ export function startDevChannel(hooks?: DevHooks): void {
       else if (cmd.cmd === 'update' && hooks) result = hooks.update(cmd.tag);
       else if (cmd.cmd === 'stick' && hooks) result = hooks.stick();
       else if (cmd.cmd === 'diagnostics' && hooks) result = { text: hooks.diagnostics() };
+      else if (cmd.cmd === 'events' && hooks) result = { now: Date.now(), events: hooks.events(Number(cmd.since ?? 0)) };
       else if (cmd.cmd === 'soak' && hooks) result = await soak(hooks, cmd);
       else if (cmd.cmd === 'click' && hooks) result = hooks.click(String(cmd.id));
       else if (cmd.cmd === 'forget') {
