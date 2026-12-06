@@ -597,7 +597,8 @@ function renderResult(r: ApplyResult, ms?: number, act = true): void {
       (state.lastTickMs !== undefined ? ` Last slider tick ${seconds(state.lastTickMs)}.` : ''),
   );
   const parts: string[] = [];
-  if (state.lines?.length) parts.push(lineSummary(state.lines));
+  // The line-ends summary belongs to the details: shown only while Details is open (designer, 2026-12-06).
+  if (state.lines?.length && state.showDetails) parts.push(lineSummary(state.lines));
   if (problems.length) {
     parts.push(`<sp-body size="XS" class="toggle" id="problemsToggle">${state.showProblems ? '▾' : '▸'} Problems (${problems.length})</sp-body>`);
     if (state.showProblems) parts.push(...problems);
@@ -1822,6 +1823,8 @@ function init(): void {
     state.showDetails = !state.showDetails;
     $('detailsToggle').textContent = state.showDetails ? '▾ Details' : '▸ Details';
     $('details').style.display = state.showDetails && $('details').textContent ? '' : 'none';
+    // The line-ends summary in the report opens and closes with it.
+    if (state.lastResult) renderResult(state.lastResult, state.lastMs, false);
   });
   $('report').addEventListener('click', (e: Any) => {
     let el = e.target;
