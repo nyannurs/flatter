@@ -1379,6 +1379,8 @@ function pollTyping(): void {
   if (pollStats.gaps.length > 200) pollStats.gaps.shift();
   pollStats.at = at;
   if (state.busy || state.job) return;
+  // Another Flatter build (a dev build beside the release) was used last: it handles the typing.
+  if (!isActiveBuild()) return;
   const t0 = Date.now();
   try {
     pollOnce(w);
@@ -1602,7 +1604,7 @@ function selectionChanged(): void {
   if (state.busy) return;
   // Typing ends when the cursor leaves the story's text (Escape, a click outside it): set the edited paragraphs now.
   const typed = state.watch;
-  if (typed && typed.changedAt !== undefined && !state.job && leftTheStory(typed)) resetTyped(typed, false);
+  if (typed && typed.changedAt !== undefined && !state.job && isActiveBuild() && leftTheStory(typed)) resetTyped(typed, false);
   const story = targetStory();
   // Nothing selected (Escape to look at the rag): the panel keeps showing the story it works on.
   if (!story && state.live?.story?.isValid) {
@@ -1718,12 +1720,38 @@ function openReleases(): void {
 }
 
 /**
+ * Which Flatter build the designer used last (2026-12-06): with a dev build loaded beside the installed release, both
+ * watched the same story and re-set it on their own; their breaks piled up (216 in a paragraph of about 110 lines). Only
+ * the build used last changes text after typing; any click or move in a panel claims it.
+ */
+const BUILD = typeof FLATTER_DEV !== 'undefined' && FLATTER_DEV ? 'flatter-dev' : 'flatter';
+const ACTIVE_LABEL = 'flatter-active-build';
+
+function claimActive(): void {
+  try {
+    if (String(app.extractLabel(ACTIVE_LABEL)) !== BUILD) app.insertLabel(ACTIVE_LABEL, BUILD);
+  } catch {
+    /* quitting */
+  }
+}
+
+function isActiveBuild(): boolean {
+  try {
+    const active = String(app.extractLabel(ACTIVE_LABEL));
+    return !active || active === BUILD;
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Every click, slider move and change in the panel passes here first (ADR-055). The panel's code runs one thing at a
  * time, so when a click arrives nothing else is running: work that should have started already starts now, and a
  * busy mark with no work left waiting is a leftover and goes. The designer's 0.9.1 panel ignored every button, Remove
  * rag included, with InDesign and the panel's code both idle (2026-12-04).
  */
 function rescue(e?: Any): void {
+  claimActive();
   try {
     if (e && e.type !== 'input') {
       let el = e.target;
@@ -1942,6 +1970,8 @@ function init(): void {
   $('update').addEventListener('click', openReleases);
   $('diagnostics').addEventListener('click', copyDiagnostics);
   diag.add('note', `panel started (${environment()})`);
+  // A panel just started (opened or reloaded) is the one in use.
+  claimActive();
   // A few seconds after start, so the first selection and Preview never wait for the network.
   later(() => void checkForUpdate(), 4000);
   listenForSelection();
