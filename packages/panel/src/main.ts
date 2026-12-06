@@ -28,6 +28,7 @@ import {
   steeringFailed,
   isUserError,
   paragraphAt,
+  changedParagraphs,
   inPoints,
   asArray,
   type SelfCheckResult,
@@ -56,10 +57,9 @@ const app = indesign.app;
 const DEBOUNCE_MS = 30;
 /** A slider that rests this long ends the drag: the next move opens a new undo step. */
 const DRAG_ENDS_AFTER_MS = 250;
-/** Live typing (ADR-044): how often the watched story's length is checked, the pause that ends typing, and how long the
- * measuring bench stays open without typing. */
+/** Live typing (ADR-044): how often the watched story's length is checked, and how long the measuring bench stays open
+ * without typing. Typing ends when the cursor leaves the story's text (designer, 2026-12-06), not after a pause. */
 const WATCH_MS = 100;
-const TYPING_PAUSE_MS = 330;
 const BENCH_IDLE_MS = 30000;
 /** Paragraphs after an edited one that are checked for lines InDesign broke on its own. */
 const LOOSE_AHEAD = 40;
@@ -140,6 +140,11 @@ interface Watch {
   log: { ms: number; paragraphs: string; loose: number; missed: number; timings?: Record<string, number> }[];
   /** Paragraphs whose fixed breaks were taken out when typing began, since the last re-set (stripEdited, 2026-12-06). */
   stripped?: Set<number>;
+  /** Where the cursor was last seen in the story's text: an edit noticed only after the cursor left still has a place. */
+  lastSeen?: number;
+  /** Paragraph starts and story length as Flatter left the story: the last resort for locating an edit (changedParagraphs). */
+  baseStarts?: number[];
+  baseLength?: number;
 }
 const state: PanelState = { dragging: false, busy: false, pending: false, style: 'aesthetic', lastAction: '' };
 
@@ -1289,6 +1294,12 @@ function stopWatching(keepTheBench = false): void {
 function resetBaseline(w: Watch): void {
   w.length = Number(w.story.length);
   w.paragraphs = Number(w.story.paragraphs.length);
+  w.baseLength = w.length;
+  try {
+    w.baseStarts = asArray(w.story.paragraphs.everyItem().index).map(Number);
+  } catch {
+    w.baseStarts = undefined;
+  }
   w.min = w.max = w.changedAt = undefined;
   w.stripped = undefined;
   w.sample = cursorParagraph(w.story);
@@ -1383,6 +1394,14 @@ function pollTyping(): void {
 /** How often the story length is read without a cheap signal changing (an edit made some other way: a script, Find/Change). */
 const LENGTH_EVERY_MS = 2000;
 
+/** Dev: the watcher's recent decisions (2026-12-06, typing that is noticed late). */
+const watchTrace: { at: number; type: string; [k: string]: unknown }[] = [];
+const noteWatch = (type: string, data: Record<string, unknown>) => {
+  if (typeof FLATTER_DEV === 'undefined' || !FLATTER_DEV) return;
+  watchTrace.push({ at: Date.now(), type, ...data });
+  if (watchTrace.length > 300) watchTrace.shift();
+};
+
 function pollOnce(w: Watch): void {
   const now = Date.now();
   try {
@@ -1391,6 +1410,8 @@ function pollOnce(w: Watch): void {
     // times that from the panel, ten times a second; in the designer's 185,000-character story clicks in the panel got
     // lost meanwhile. Typing changes the cursor's paragraph; the length is read when a signal changed, or now and then.
     const sample = cursorParagraph(w.story);
+    if (sample) w.lastSeen = sample.start;
+    else if (devStory?.isValid && devCursor !== undefined) w.lastSeen = devCursor;
     let undo = '';
     try {
       undo = String(w.story.parent.undoName);
@@ -1399,7 +1420,7 @@ function pollOnce(w: Watch): void {
     }
     const cheap = `${undo}\u0000${sample?.start ?? ''}\u0000${sample?.text ?? ''}`;
     if (cheap === w.cheap && now - (w.lengthAt ?? 0) < LENGTH_EVERY_MS) {
-      if (w.changedAt !== undefined && now - w.changedAt >= TYPING_PAUSE_MS) resetTyped(w);
+      if (w.changedAt !== undefined && leftTheStory(w)) resetTyped(w);
       else if (w.changedAt === undefined && w.benchOpen && now - w.lastActivity > BENCH_IDLE_MS) {
         closeKeptBench();
         w.benchOpen = false;
@@ -1409,6 +1430,7 @@ function pollOnce(w: Watch): void {
     w.cheap = cheap;
     w.lengthAt = now;
     const length = Number(w.story.length);
+    noteWatch('read', { length, was: w.length, changedAt: w.changedAt, cursor: cursorIn(w.story), undo });
     // A letter typed over a selected letter keeps the length: the cursor's paragraph text tells (audit 2026-12-03).
     const retyped = length === w.length && !!sample && !!w.sample && sample.start === w.sample.start && sample.text !== w.sample.text;
     w.sample = sample;
@@ -1423,19 +1445,22 @@ function pollOnce(w: Watch): void {
         /* no document */
       }
       if (undone) {
+        noteWatch('undone', { redo: String(w.story.parent.redoName) });
         resetBaseline(w);
         return;
       }
-      const at = cursorIn(w.story);
+      const cursor = cursorIn(w.story);
+      // The cursor left before the change was noticed (a quick click outside): its last place in the story.
+      const at = cursor ?? w.lastSeen;
       if (at !== undefined) {
         w.min = Math.min(w.min ?? at, at);
         w.max = Math.max(w.max ?? at, at);
       }
       w.changedAt = now;
-      calmWhileTyping(w, at);
+      calmWhileTyping(w, cursor);
       return;
     }
-    if (w.changedAt !== undefined && now - w.changedAt >= TYPING_PAUSE_MS) {
+    if (w.changedAt !== undefined && leftTheStory(w)) {
       resetTyped(w);
     } else if (w.changedAt === undefined && w.benchOpen && now - w.lastActivity > BENCH_IDLE_MS) {
       closeKeptBench();
@@ -1481,7 +1506,18 @@ function calmWhileTyping(w: Watch, cursor: number | undefined): void {
   }
 }
 
-/** The pause after typing: re-set the edited paragraphs, then later ones whose lines InDesign broke on its own. */
+/**
+ * Typing is done when the cursor is no longer in the story's text (designer, 2026-12-06): a click outside the story,
+ * Escape (the frame is selected then), another document. A pause, moving to another paragraph of the story or a click
+ * in the panel are not: re-setting after a third of a second without a key set paragraphs mid-sentence, and keys typed
+ * during a long re-set landed in a paragraph that had just been rearranged.
+ */
+function leftTheStory(w: Watch): boolean {
+  if (devStory?.isValid) return devCursor === undefined;
+  return cursorIn(w.story) === undefined;
+}
+
+/** After typing: re-set the edited paragraphs, then later ones whose lines InDesign broke on its own. */
 function resetTyped(w: Watch, settle = true): void {
   const story = w.story;
   const t0 = Date.now();
@@ -1496,7 +1532,12 @@ function resetTyped(w: Watch, settle = true): void {
     // Where the text changed; the cursor only when no change was located (it may have moved on since: Escape, a click
     // into a far paragraph, Cmd+Down would otherwise re-set everything in between).
     const edits = [at(w.min), at(w.max)].filter((p): p is number => p !== undefined);
-    const marks = edits.length ? edits : [at(cursor)].filter((p): p is number => p !== undefined);
+    let marks = edits.length ? edits : [at(cursor)].filter((p): p is number => p !== undefined);
+    // Noticed only after the cursor left, with no place seen (2026-12-06): the paragraphs whose length changed.
+    if (!marks.length && w.baseStarts && w.baseLength !== undefined) {
+      const changed = changedParagraphs(w.baseStarts, w.baseLength, starts, length);
+      if (changed) marks = [changed.from, changed.to];
+    }
     if (!marks.length) return;
     // A Return splits a paragraph: the one before the cursor's is edited too.
     const from = Math.max(0, Math.min(...marks) - Math.max(0, added));
@@ -1559,6 +1600,9 @@ function onSelectionChanged(): void {
 function selectionChanged(): void {
   // Flatter's own hidden measuring document opens and closes while it works.
   if (state.busy) return;
+  // Typing ends when the cursor leaves the story's text (Escape, a click outside it): set the edited paragraphs now.
+  const typed = state.watch;
+  if (typed && typed.changedAt !== undefined && !state.job && leftTheStory(typed)) resetTyped(typed, false);
   const story = targetStory();
   // Nothing selected (Escape to look at the rag): the panel keeps showing the story it works on.
   if (!story && state.live?.story?.isValid) {
@@ -1912,7 +1956,7 @@ function init(): void {
       },
       diagnostics: () => diagnosticsText(),
       report: () => String($('report').innerHTML),
-      events: (since = 0) => [...pointerTrace.filter((t) => t.at > since), ...tickTrace.filter((t) => t.at > since).map((t) => ({ ...t, type: 'tick' }))],
+      events: (since = 0) => [...watchTrace.filter((t) => t.at > since), ...pointerTrace.filter((t) => t.at > since), ...tickTrace.filter((t) => t.at > since).map((t) => ({ ...t, type: 'tick' }))],
       toggle: (id: string) => {
         // A click, as the designer does: Spectrum's checkbox toggles itself and sends its own change event.
         const el = $(id);

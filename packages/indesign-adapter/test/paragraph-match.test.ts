@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alignPrints, ownedScope, pairEdited, paragraphAt, paragraphPrint, remapByParagraph } from '../src/index.ts';
+import { alignPrints, changedParagraphs, ownedScope, pairEdited, paragraphAt, paragraphPrint, remapByParagraph } from '../src/index.ts';
 
 const P = Array.from({ length: 30 }, (_, k) => `Absatz ${k}: Ein guter Flattersatz entsteht nicht von selbst, Nummer ${k}.`);
 
@@ -146,5 +146,15 @@ describe('live typing (ADR-044)', () => {
 
   it('treats every paragraph of a story frozen whole as Flatter\'s', () => {
     expect(ownedScope({ frozen: { at: '' }, originals: {} }, { from: 7, to: 8 }, 8)).toEqual([{ from: 7, to: 7 }]);
+  });
+});
+
+describe('paragraphs an edit changed (noticed late)', () => {
+  it('finds a word typed into one paragraph, a Return and a deletion across paragraphs', () => {
+    // Paragraphs of 10, 20 and 30 characters.
+    expect(changedParagraphs([0, 10, 30], 60, [0, 10, 37], 67)).toEqual({ from: 1, to: 1 });
+    expect(changedParagraphs([0, 10, 30], 60, [0, 10, 18, 31], 61)).toEqual({ from: 1, to: 2 });
+    expect(changedParagraphs([0, 10, 30], 60, [0, 10], 45)).toEqual({ from: 1, to: 1 });
+    expect(changedParagraphs([0, 10, 30], 60, [0, 10, 30], 60)).toBeUndefined();
   });
 });

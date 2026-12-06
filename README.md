@@ -4,7 +4,7 @@
 
 **Beautiful ragged text in InDesign.**
 
-Flatter is a plugin for Adobe InDesign that gives ragged text (Flattersatz) an even, deliberate edge. Pick a strict long, short, long, short rhythm (**Aesthetic**) or a calm rag tuned for reading (**Functional**). Flatter chooses every line break for you, hyphenates carefully, keeps phrases together and can place every line end exactly on its edge. Keep editing afterwards: Flatter re-sets the paragraph you type in. Left- and right-aligned text, German and English.
+Flatter is a plugin for Adobe InDesign that gives ragged text (Flattersatz) an even, deliberate edge. Pick a strict long, short, long, short rhythm (**Aesthetic**) or a calm rag tuned for reading (**Functional**). Flatter chooses every line break for you, hyphenates carefully, keeps phrases together and can place every line end exactly on its edge. Keep editing afterwards: Flatter sets the paragraphs you typed in again when you are done. Left- and right-aligned text, German and English.
 
 ### [⬇ Download Flatter](https://github.com/nyannurs/flatter/releases/latest/download/Flatter.ccx)
 
@@ -35,7 +35,7 @@ Flatter works in two steps: try your settings on a few paragraphs, then set the 
 2. Press **Preview**. Flatter sets up to five paragraphs (or the paragraphs you selected) right in your text.
 3. **Adjust** the settings from top to bottom. The previewed paragraphs change each time you let go of a slider.
 4. Press **Apply to whole story**. Flatter sets every paragraph with these settings. Long stories show a progress bar; you can keep working in InDesign or press **Cancel**.
-5. **Keep editing.** While the Flatter panel is open and your cursor is in the story, Flatter re-sets the paragraph you typed in about a third of a second after you stop typing. A Return, a paste or a deletion across paragraphs works too.
+5. **Keep editing.** While the Flatter panel is open, a paragraph you type in turns into plain text, so nothing jumps while you write. When you are done, click outside the story or press **Esc**: Flatter sets the paragraphs you typed in again. A Return, a paste or a deletion across paragraphs works too.
 
 **Undo:** every action is a single Cmd+Z. After typing, one Cmd+Z takes back your typing and Flatter's re-set together.
 

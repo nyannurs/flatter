@@ -186,3 +186,21 @@ function inherit(state: OwnedRecord, p: number, neighbour: number | undefined): 
   const v = state.scale?.[String(neighbour)];
   if (v !== undefined && state.scale && state.scale[String(p)] === undefined) state.scale[String(p)] = v;
 }
+
+/**
+ * The paragraphs an edit changed, from the paragraph starts and story lengths before and after it (2026-12-06): an edit
+ * noticed only after the cursor left the story still has a place. Paragraphs equal in length from the start and from
+ * the end are unchanged; the rest, in the new numbering, are returned as [from, to] (undefined when nothing changed).
+ */
+export function changedParagraphs(beforeStarts: readonly number[], beforeLength: number, afterStarts: readonly number[], afterLength: number): { from: number; to: number } | undefined {
+  const lengths = (starts: readonly number[], total: number) => starts.map((s, i) => (i + 1 < starts.length ? starts[i + 1]! : total) - s);
+  const a = lengths(beforeStarts, beforeLength);
+  const b = lengths(afterStarts, afterLength);
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  if (head === a.length && head === b.length) return undefined;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  const from = Math.min(head, b.length - 1);
+  return { from, to: Math.max(from, b.length - 1 - tail) };
+}

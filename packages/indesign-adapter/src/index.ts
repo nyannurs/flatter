@@ -3,7 +3,7 @@ export { textArea, type Indents, type LineSlot } from './geometry.ts';
 export { REQUIRED_SETTINGS, indesignNames, checkParagraph, checkStory, keepsAlignment, ragOnLeft, type RequiredSetting, type SettingIssue, type StoryConditions, type SettingValue } from './settings.ts';
 export { compatibilityAlarms, steeringFailed, FlatterSession, hyphenLanguage, knownHyphenLanguage, spaceWidthOf, type ApplySettings, type ApplyResult, type ParagraphResult } from './apply.ts';
 export type { Port, ParagraphData, ReadLine, TrackingSpan } from './port.ts';
-export { paragraphPrint, alignPrints, remapByParagraph, paragraphAt, pairEdited, ownedScope, type OwnedRecord } from './paragraph-match.ts';
+export { paragraphPrint, alignPrints, remapByParagraph, paragraphAt, pairEdited, ownedScope, changedParagraphs, type OwnedRecord } from './paragraph-match.ts';
 export { bakeChunks, insertedLength, breakLength, CHUNK_SIZE, type BakeChunks, type BreakWrite, type TrackingWrite } from './bake-chunks.ts';
 export { predictSlots, type FlowParagraph, type Narrow } from './flow.ts';
 export { paragraphLanguages, languageOf, NO_LANGUAGE, MIXED_LANGUAGES, isNoLanguage, rememberLocale, localeOf, type LanguageRun } from './languages.ts';

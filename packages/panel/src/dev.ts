@@ -235,6 +235,20 @@ const step = (s: string) => {
   if (trace.on) console.log(`[flatter-trace] ${s}`);
 };
 
+/** The story index just after `word`, counting Flatter's fixed breaks and hyphens out of the text. */
+function afterTyped(story: Any, word: string): number {
+  const text = Array.from(String(story.contents));
+  let clean = '';
+  const at: number[] = [];
+  text.forEach((c, k) => {
+    if (c === '\n' || (c === '-' && text[k + 1] === '\n')) return;
+    clean += c;
+    at.push(k);
+  });
+  const i = clean.indexOf(word);
+  return i < 0 ? text.length : at[i + word.length - 1]! + 1;
+}
+
 async function typingTest(hooks: DevHooks, whole: boolean, quiet = false): Promise<unknown> {
   // quiet: no log lines and no profile, as in the release (log lines reach the UXP Developer Tool and cost time).
   trace.on = !quiet;
@@ -286,15 +300,21 @@ async function typingTest(hooks: DevHooks, whole: boolean, quiet = false): Promi
       hooks.typed(at);
       await wait(60);
     }
+    // A pause with the cursor still in the story sets nothing (2026-12-06): only leaving the story does.
+    await wait(1500);
+    const duringPause = hooks.watchInfo().log.length - quiet;
+    hooks.typed(undefined);
     await resetAfter(quiet);
-    step('word typed, re-set done');
+    step('word typed, left the story, re-set done');
     const afterWord = hooks.watchInfo().log.slice(quiet);
-    // A Return where the re-set put the cursor back, then the pause.
-    at = hooks.watchInfo().cursor ?? at;
+    // Back into the story after the typed word (Flatter's breaks and hyphens counted out), a Return, then leave again.
+    at = afterTyped(story, 'Satzspiegel ');
     const beforeReturn = String(story.characters.itemByRange(Math.max(0, at - 24), at - 1).contents).replace(/[\n-]/g, '');
     step('Return');
     story.insertionPoints.item(at).contents = '\r';
     hooks.typed(at + 1);
+    await wait(600);
+    hooks.typed(undefined);
     await resetAfter(quiet + afterWord.length);
     const afterReturn = hooks.watchInfo().log.slice(quiet + afterWord.length);
     // Cmd+Z: takes back the Return and its re-set together, and no new re-set follows.
@@ -312,8 +332,8 @@ async function typingTest(hooks: DevHooks, whole: boolean, quiet = false): Promi
     removeFlatter(story);
     step('done');
     return {
-      pass: watching && quiet === 0 && afterWord.length === 1 && afterReturn.length === 1 && afterUndo.length === 0 && afterWord[0]!.missed === 0 && afterReturn[0]!.missed === 0 && loose === 0 && beforeReturn.endsWith('Satzspiegel '),
-      watching, quiet, afterWord, beforeReturn, afterReturn, undoName, afterUndo, loose, status: info.status, profile: prof.times, benchAfterApply,
+      pass: watching && quiet === 0 && duringPause === 0 && afterWord.length === 1 && afterReturn.length === 1 && afterUndo.length === 0 && afterWord[0]!.missed === 0 && afterReturn[0]!.missed === 0 && loose === 0 && beforeReturn.endsWith('Satzspiegel '),
+      watching, quiet, duringPause, afterWord, beforeReturn, afterReturn, undoName, afterUndo, loose, status: info.status, profile: prof.times, benchAfterApply,
     };
   } finally {
     hooks.typed(undefined);
