@@ -3,6 +3,7 @@
  * "=" marks a main joint (class A), "-" a secondary point (class B), and a
  * leading "!" means the word is never hyphenated.
  */
+import { HYPHENEX_EN_US } from './hyphenex-en-us.ts';
 
 /**
  * Exceptions override every source: only the listed points are used, every
@@ -24,9 +25,50 @@ export const EXCEPTIONS: Record<'de' | 'en-US' | 'en-GB', readonly string[]> = {
     'Blu-men=topf=erde', // never Blumento-pferde
     'Ge-burts=tag', // never Geburt-stag
     'Ver=sand=ab-tei-lung',
+    // des/wes were stems (for these words) and made a main joint before every "-des" inflection (abessen=des, 138 of
+    // 200 sampled wrong joints against the Trennmuster list, 2026-12-06). Listed outright instead; the syllabifier
+    // alone would give we-shalb (sh counts as one consonant).
+    'wes=halb',
+    'des=halb',
+    'wes=we-gen',
+    'des=we-gen',
+    'des-sen',
+    'wes-sen',
+    'des-to',
+    // The 30 words (of 487,912) where Flatter offered a Safe point the Trennmuster word list rejects (measured
+    // 2026-12-06, tools/hyphenation-lists): the list's own division, without its misleading and song-only points.
+    'ent=erben', // list: ent<er-.ben (never Enter-ben)
+    'ent=erbend',
+    'ent=erben-dem',
+    'ent=erben-der',
+    'Ent=erbung',
+    'Po-ly=an-gi-itis',
+    'Akanth=amö-be',
+    'Akanth=amö-ben',
+    'De-di-ka-ti-ons=epis-tel',
+    'Glas=io-no=mer=ze-ment',
+    'Glas=io-no=mer=ze-men-te',
+    'Töp-fer=acker',
+    'Al-do=ste-ron',
+    'Al-do=ste-ron=ant=ago-nist',
+    'Al-do=ste-ron=ant=ago-nis-ten',
+    'Chol=an-gio=kar-zi-nom',
+    'Ge=bres-ten',
+    'Ge=bres-tens',
+    'Hy-per=ar-gi-nin=ämie',
+    'ob=der=enn-sisch',
+    'Pan=egy-rik',
+    'Pan=egy-ri-kus',
+    'pan=egy-risch',
+    'Pan=egy-rist',
+    'Rand=eck',
+    'Re-gens=cho-ri',
+    'Schol=arch',
+    'Verb=erst=stel-lung',
   ],
-  // Merriam-Webster divisions where both pattern sets also accept a British-style point.
-  'en-US': ['def-i-ni-tion', 'ma-te-ri-al'],
+  // Merriam-Webster divisions where both pattern sets also accept a British-style point, then TUGboat's exception log
+  // (hyphenex-en-us.ts): the words the US patterns get wrong, divided after Webster.
+  'en-US': ['def-i-ni-tion', 'ma-te-ri-al', ...HYPHENEX_EN_US],
   // Oxford divisions where both pattern sets also accept a US-style point.
   'en-GB': ['docu-ment', 'popu-la-tion', 'holi-day', 'defin-ition', 'typo-graphy', 'pos-ition'],
 };

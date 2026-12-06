@@ -86,5 +86,5 @@ wirk zeig erfahr arbeits
 flatter rhythmus rüch rätsel mädchen konsonant vokal blumen deutsch
 donau gesell becken wach über gegen unter hinter neben wider zusammen durch
 wörter häuser bücher länder bilder lieder kleider felder völker männer wälder dächer
-irgend etwas wes des
+irgend etwas
 `.trim().split(/\s+/);
