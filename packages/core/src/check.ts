@@ -66,11 +66,11 @@ export function checkPlan(lines: readonly PlannedLine[], items: readonly Item[],
           kind: 'band',
           severity: 'error',
           line: i,
-          message: `${line.role === 'long' ? 'Long' : 'Short'} line misses its band by ${fmt(off)} pt (${line.gap < lo ? 'too long' : 'too short'}).`,
+          message: `${line.role === 'long' ? 'Long' : 'Short'} line misses its line-end range by ${fmt(off)} pt (${line.gap < lo ? 'too long' : 'too short'}).`,
         });
       }
       if (line.gap > Z + b + TOL) {
-        out.push({ kind: 'hole', severity: 'warning', line: i, message: 'Line is shorter than the short band: a hole in the rag.' });
+        out.push({ kind: 'hole', severity: 'warning', line: i, message: 'Line ends short of the short lines\' range: a hole in the rag.' });
       }
       if (prev?.kind === 'band') {
         const diff = line.role === 'short' ? line.gap - prev.gap : prev.gap - line.gap;
@@ -145,7 +145,7 @@ export function checkPlan(lines: readonly PlannedLine[], items: readonly Item[],
               kind: 'tracking',
               severity: 'info',
               line: i,
-              message: `Tracking ${line.tracking > 0 ? '+' : ''}${line.tracking}/1000 em (Laufweite) brings this line into its band.`,
+              message: `Tracking ${line.tracking > 0 ? '+' : ''}${line.tracking}/1000 em (Laufweite) brings this line into its line-end range.`,
             }
           : {
               kind: 'tracking-limit',

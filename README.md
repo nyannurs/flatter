@@ -53,7 +53,7 @@ Flatter works in two steps: try your settings on a few paragraphs, then set the 
     - **Letter tracking ±**: how much the letter spacing of a line may change, in thousandths of an em.
     - **Word spaces minimum %** and **maximum %**: how narrow and how wide a word space may get, like InDesign's Justification settings. Flatter keeps neighbouring lines' spacing similar, so the texture stays even.
     - **Glyph scaling ±%** (off by default): the letters may also get a few percent wider or narrower when spacing alone is not enough.
-  - **Rag zone**: how far short lines end from the edge, also shown in ems. **Band** (Aesthetic) or **Flutter** (Functional): how precisely lines hit their position.
+  - **Rag depth** (Aesthetic) or **Rag zone** (Functional), in em of the type size: how far short lines end from the edge (Functional: the zone every line ends in). **Line-end range**, in em: how precisely lines hit their position.
   - **Start long / short / Auto**, **Strict / Soft** and **Rhythm across paragraphs** fine-tune the Aesthetic rhythm.
 
 **Language:** Flatter hyphenates each word by the dictionary language you assigned in InDesign (Character or Paragraph panel). Its own rules cover German and English; other languages use InDesign's hyphenation only.

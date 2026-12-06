@@ -12,9 +12,16 @@ import { isNoLanguage, languageOf, localeOf, MIXED_LANGUAGES } from './languages
 import type { ParagraphData, Port, ReadLine, TrackingSpan } from './port.ts';
 
 export interface ApplySettings extends Omit<FlatterSettings, 'measure' | 'language' | 'firstLineIndent' | 'startRole'> {
-  /** Flatterzone as a share of each paragraph's measure (panel slider). Overrides flatterzone. */
+  /**
+   * Flatterzone in ems of each paragraph's type size (panel slider "Rag depth", 2026-12-06). Overrides zoneShare and
+   * flatterzone. Never more than ZONE_MAX_SHARE of the measure.
+   */
+  zoneEm?: number;
+  /** Band in ems of each paragraph's type size (panel slider "Line-end range"). Overrides bandShare and band. */
+  bandEm?: number;
+  /** Flatterzone as a share of each paragraph's measure (panel sliders before 2026-12-06; kept for stored settings). */
   zoneShare?: number;
-  /** Band as a share of the Flatterzone (panel slider). Overrides band. */
+  /** Band as a share of the Flatterzone (panel sliders before 2026-12-06; kept for stored settings). */
   bandShare?: number;
   /** Continue the long/short rhythm across paragraphs. */
   continuous?: boolean;
@@ -445,11 +452,30 @@ export function lineMeasuresFor(data: ParagraphData, slots: readonly LineSlot[])
   return out.every((m) => Math.abs(m - data.measure) < 0.01) ? undefined : out;
 }
 
+/** Deepest rag zone as a share of the measure: an em setting made for a wide column stays usable in a narrow one. */
+export const ZONE_MAX_SHARE = 0.4;
+/** Widest band as a share of the zone: a band as wide as the zone leaves no rhythm. */
+export const BAND_MAX_SHARE = 0.9;
+
+/**
+ * The Flatterzone and band in points for one paragraph: from ems of its type size (the panel since 2026-12-06), from
+ * shares of its measure (stored settings before), or as given. Undefined: the solver's defaults.
+ */
+export function zoneAndBand(settings: ApplySettings, measure: number, size: number): { flatterzone?: number; band?: number } {
+  let flatterzone = settings.flatterzone;
+  if (settings.zoneEm !== undefined && size > 0) flatterzone = Math.min(settings.zoneEm * size, ZONE_MAX_SHARE * measure);
+  else if (settings.zoneShare !== undefined) flatterzone = settings.zoneShare * measure;
+  let band = settings.band;
+  if (settings.bandEm !== undefined && size > 0) band = settings.bandEm * size;
+  else if (settings.bandShare !== undefined && flatterzone !== undefined) band = settings.bandShare * flatterzone;
+  if (band !== undefined && flatterzone !== undefined && (settings.zoneEm !== undefined || settings.bandEm !== undefined)) band = Math.min(band, BAND_MAX_SHARE * flatterzone);
+  return { ...(flatterzone !== undefined ? { flatterzone } : {}), ...(band !== undefined ? { band } : {}) };
+}
+
 function solve(items: Item[], data: ParagraphData, settings: ApplySettings, startRole: Role | undefined, widths?: readonly number[]): Plan {
   const lang = hyphenLanguage(data.language);
-  const { continuous: _c, sense: _s, zoneShare, bandShare, wordSpaceShare, wordSpaceMinShare, ...rest } = settings;
-  const flatterzone = zoneShare !== undefined ? zoneShare * data.measure : rest.flatterzone;
-  const band = bandShare !== undefined && flatterzone !== undefined ? bandShare * flatterzone : rest.band;
+  const { continuous: _c, sense: _s, zoneEm, bandEm, zoneShare, bandShare, wordSpaceShare, wordSpaceMinShare, ...rest } = settings;
+  const { flatterzone, band } = zoneAndBand(settings, data.measure, data.size);
   return solveParagraph(items, {
     ...rest,
     ...(flatterzone !== undefined ? { flatterzone } : {}),

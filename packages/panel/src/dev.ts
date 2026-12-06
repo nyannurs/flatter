@@ -37,7 +37,7 @@ export interface DevHooks {
   result: () => unknown;
   /** The new controls (2026-12-02): settings as the panel reads them, labels, presets; optional preset actions. */
   ui: (cmd: Any) => unknown;
-  /** Move the Rag zone slider as a drag does (value, then the input event). */
+  /** Move the Rag depth slider (em) as a drag does (value, then the input event). */
   slide: (zone: number) => void;
   /** The last slider tick's time and the report as drawn. */
   tickInfo: () => { lastTickMs?: number; report: string; status: string; meta: string };
@@ -171,7 +171,7 @@ async function previewTest(hooks: DevHooks, ticks: number): Promise<unknown> {
     const first = hooks.tickInfo();
     const tickMs: number[] = [];
     for (let k = 0; k < ticks; k++) {
-      hooks.slide(14 + (k % 6));
+      hooks.slide(4 + (k % 6) * 0.5);
       await idle();
       tickMs.push(hooks.tickInfo().lastTickMs ?? -1);
     }

@@ -146,7 +146,7 @@ export async function soak(hooks: DevHooks & { toggle: (id: string) => void; job
       await step(name, 'Preview', () => hooks.apply());
       await step(name, 'slider drag (12 moves)', async () => {
         for (let k = 0; k < 12; k++) {
-          hooks.slide(12 + (k % 9));
+          hooks.slide(4 + (k % 9) * 0.5);
           await wait(40);
         }
       });

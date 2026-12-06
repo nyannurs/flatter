@@ -37,6 +37,7 @@ import {
   type PreviewSession,
   type PreviewLine,
   type WholeStoryJob,
+  ZONE_MAX_SHARE,
 } from '@flatter/indesign-adapter';
 import { heartbeat, idleLoop, later, pendingCount, pumpLater, type IdleLoop, type Later } from './idle.ts';
 import { DiagnosticLog, formatDiagnostics } from './diagnostics.ts';
@@ -179,8 +180,9 @@ function idle(): void {
 function settingsFromUI(): ApplySettings {
   const tracking = checked('tracking');
   return {
-    zoneShare: num('zone') / 100,
-    bandShare: num('band') / 100,
+    // Rag depth and line-end range in ems of each paragraph's type size (2026-12-06, ADR-066).
+    zoneEm: num('zone'),
+    bandEm: num('band'),
     phase: picked('phase', 'long') as ApplySettings['phase'],
     mode: picked('mode', 'strict') as ApplySettings['mode'],
     hyphenation: picked('hyphenation', 'safe') as ApplySettings['hyphenation'],
@@ -212,8 +214,14 @@ function pick(id: string, value: string): void {
 }
 
 function settingsToUI(s: ApplySettings): void {
-  if (s.zoneShare !== undefined) $('zone').value = s.zoneShare * 100;
-  if (s.bandShare !== undefined) $('band').value = s.bandShare * 100;
+  // Settings saved before 2026-12-06 hold shares of the measure: converted with the story's measure and type size
+  // (a 28 em measure when none is known), to the slider's 0.1 em steps.
+  const toEm = (v: number) => Math.round(v * 10) / 10;
+  const measureEm = state.em ? state.em.measure / state.em.size : 28;
+  const zoneEm = s.zoneEm ?? (s.zoneShare !== undefined ? toEm(s.zoneShare * measureEm) : undefined);
+  if (zoneEm !== undefined) $('zone').value = zoneEm;
+  const bandEm = s.bandEm ?? (s.bandShare !== undefined && zoneEm !== undefined ? toEm(s.bandShare * zoneEm) : undefined);
+  if (bandEm !== undefined) $('band').value = bandEm;
   if (s.phase) pick('phase', s.phase);
   if (s.mode) pick('mode', s.mode);
   if (s.hyphenation) pick('hyphenation', s.hyphenation);
@@ -394,7 +402,8 @@ function syncLabels(): void {
   const functional = state.style === 'functional';
   $('styleAesthetic').selected = !functional;
   $('styleFunctional').selected = functional;
-  $('bandLabel').textContent = functional ? 'Flutter %' : 'Band %';
+  // Aesthetic: how deep the short lines go in; Functional: the zone every line ends in (2026-12-06).
+  $('bandLabel').textContent = 'Line-end range em';
   // Phase and the rhythm across paragraphs mean nothing without long and short lines.
   $('phase').disabled = functional;
   $('continuous').disabled = functional;
@@ -402,9 +411,10 @@ function syncLabels(): void {
   $('trackLimits').style.display = checked('tracking') ? '' : 'none';
   $('senseBal').disabled = !checked('sense');
   $('senseLabel').textContent = `Shape ↔ Sense · ${senseHint(num('senseBal'))}`;
-  // Rag depth in ems as well (2026-12-02): the same zone means the same depth at any column width.
+  // In ems of the type size (2026-12-06); the share of the story's line is shown for orientation.
   const em = state.em;
-  $('zoneLabel').textContent = em ? `Rag zone % · ${((num('zone') / 100) * em.measure / em.size).toFixed(1)} em` : 'Rag zone %';
+  const zoneName = functional ? 'Rag zone em' : 'Rag depth em';
+  $('zoneLabel').textContent = em ? `${zoneName} · ${Math.round((Math.min(num('zone') * em.size, ZONE_MAX_SHARE * em.measure) / em.measure) * 100)} % of the line` : zoneName;
 }
 
 /** The target story's measure and type size, for the rag depth in ems (a few reads when the story changes). */
@@ -581,7 +591,7 @@ function renderResult(r: ApplyResult, ms?: number, act = true): void {
       const said = m.got
         ? `InDesign ended this line at “…${m.got.text.trim()}” instead of the planned “…${m.planned.text.trim()}”.`
         : 'InDesign did not set this line (overset or hidden).';
-      problems.unshift(reportItem(p.index, m.line, 'err', `${said} Later lines shift too. Press Preview again; if it stays, the line is too tight for its band.`));
+      problems.unshift(reportItem(p.index, m.line, 'err', `${said} Later lines shift too. Press Preview again; if it stays, the line is too tight for its line-end range.`));
     }
     for (const u of p.unsupported) problems.push(`<sp-body size="XS" class="bad">¶${p.index + 1}: contains a ${escapeHtml(u)}; Flatter cannot plan around it yet.</sp-body>`);
   }
@@ -665,7 +675,7 @@ function lineSummary(lines: readonly PreviewLine[]): string {
   const fin = Number.isFinite(worst);
   const text = precise
     ? `Line ends: ${landed} of ${rag.length} within 0.1 pt of their edge · ${fin ? `worst ${worst < 0.01 ? '0.00' : worst.toFixed(2)} pt` : 'some lines overset'}`
-    : `Line ends: ${landed} of ${rag.length} inside their band${fin && worst > 0.1 ? ` · worst ${worst.toFixed(1)} pt outside` : ''} · Align line ends exactly puts them on the edge`;
+    : `Line ends: ${landed} of ${rag.length} inside their line-end range${fin && worst > 0.1 ? ` · worst ${worst.toFixed(1)} pt outside` : ''} · Align line ends exactly puts them on the edge`;
   return `<sp-body size="XS" class="dim">${text}</sp-body>`;
 }
 
@@ -1574,7 +1584,7 @@ function resetTyped(w: Watch, settle = true): void {
     w.log.push({ ms, paragraphs: scopeText(r.live.scope), loose, missed: r.report.missed, timings: r.report.timings, ...(devStory?.isValid ? { detail: r.report.result.paragraphs.map((p) => ({ p: p.index, planned: p.plan.lines.length, steered: p.steered, set: asArray(story.paragraphs.item(p.index).lines.everyItem().contents).map((c: Any) => String(c).slice(-6)).join('|') })) } : {}) });
     if (w.log.length > 20) w.log.shift();
     const more = loose ? `, then ${loose} later ${loose === 1 ? 'paragraph' : 'paragraphs'}` : '';
-    setStatus('Re-set after typing', r.report.missed ? 'bad' : 'ok', `${scopeText(r.live.scope)}${more} in ${ms} ms. Cmd+Z takes back the typing and the re-set.`);
+    setStatus('Re-set after typing', r.report.missed ? 'bad' : 'ok', `${scopeText(r.live.scope)}${more} in ${ms} ms.`);
   } catch (e) {
     fail(e);
   } finally {
