@@ -592,21 +592,24 @@ function renderResult(r: ApplyResult, ms?: number, act = true): void {
       (r.oversetLines ? ` · ${r.oversetLines} overset` : '') +
       (ms !== undefined ? ` · ${seconds(ms)}` : '') +
       (problems.length ? ` · ${problems.length} ${problems.length === 1 ? 'problem' : 'problems'} (see Problems below)` : ''),
-    `${edges} ${strict}/${r.paragraphs.length} paragraphs strict. ${r.trackedLines} lines tracked, ${r.spacedLines} with adjusted word spaces${r.scaledLines ? `, ${r.scaledLines} with scaled glyphs` : ''}.` +
-      (r.oversetLines ? ` ${r.oversetLines} lines overset (not visible, not set).` : '') +
-      (state.lastTickMs !== undefined ? ` Last slider tick ${seconds(state.lastTickMs)}.` : ''),
   );
+  const details =
+    `${edges} ${strict}/${r.paragraphs.length} paragraphs strict. ${r.trackedLines} lines tracked, ${r.spacedLines} with adjusted word spaces${r.scaledLines ? `, ${r.scaledLines} with scaled glyphs` : ''}.` +
+    (r.oversetLines ? ` ${r.oversetLines} lines overset (not visible, not set).` : '') +
+    (state.lastTickMs !== undefined ? ` Last slider tick ${seconds(state.lastTickMs)}.` : '');
   const parts: string[] = [];
-  // The line-ends summary belongs to the details: shown only while Details is open (designer, 2026-12-06).
-  if (state.lines?.length && state.showDetails) parts.push(lineSummary(state.lines));
   if (problems.length) {
     parts.push(`<sp-body size="XS" class="toggle" id="problemsToggle">${state.showProblems ? '▾' : '▸'} Problems (${problems.length})</sp-body>`);
     if (state.showProblems) parts.push(...problems);
   }
   if (hidden) parts.push(`<sp-body size="XS" class="dim">${hidden} more in overset lines (not visible, not listed).</sp-body>`);
-  if (notes.length) {
-    parts.push(`<sp-body size="XS" class="toggle" id="notesToggle">${state.showNotes ? '▾' : '▸'} Notes (${notes.length})</sp-body>`);
-    if (state.showNotes) parts.push(...notes);
+  // Details and notes in one section, closed by default (designer, 2026-12-06): the numbers behind the result, the
+  // line-ends summary, then the notes.
+  parts.push(`<sp-body size="XS" class="toggle" id="notesToggle">${state.showNotes ? '▾' : '▸'} ${notes.length ? `Details and notes (${notes.length})` : 'Details'}</sp-body>`);
+  if (state.showNotes) {
+    parts.push(`<sp-body size="XS" class="dim">${escapeHtml(details)}</sp-body>`);
+    if (state.lines?.length) parts.push(lineSummary(state.lines));
+    parts.push(...notes);
   }
   $('report').innerHTML = parts.join('');
   // Redrawn for the Notes toggle: only the report, no re-measure and no alarm again.

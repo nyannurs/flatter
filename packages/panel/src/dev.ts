@@ -175,15 +175,15 @@ async function previewTest(hooks: DevHooks, ticks: number): Promise<unknown> {
       await idle();
       tickMs.push(hooks.tickInfo().lastTickMs ?? -1);
     }
-    // The line-ends summary shows inside Details (2026-12-06): open it for the reading, then put it back.
+    // The line-ends summary shows inside "Details and notes" (2026-12-06): open it for the reading, then put it back.
     let last = hooks.tickInfo();
     let opened = false;
     if (!/Line ends:/.test(last.report)) {
-      hooks.click('detailsToggle');
+      hooks.click('notesToggle');
       opened = true;
       last = hooks.tickInfo();
     }
-    if (opened) hooks.click('detailsToggle');
+    if (opened) hooks.click('notesToggle');
     const objects = Number(doc.pageItems.length) - 1;
     const breaks = Array.from(String(story.contents)).filter((c) => c === '\n').length;
     removeFlatter(story);
