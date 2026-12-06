@@ -10,6 +10,7 @@ import type { LineSlot } from './geometry.ts';
 import { paragraphLanguages, rememberLocale, type LanguageRun } from './languages.ts';
 import { paragraphAt } from './paragraph-match.ts';
 import type { ParagraphData, Port, ReadLine, TrackingSpan } from './port.ts';
+import { measureWindow, spliceWidths, type MeasureWindow } from './measure-window.ts';
 import { textArea } from './geometry.ts';
 import { indesignNames, keepsAlignment, ragOnLeft } from './settings.ts';
 
@@ -256,6 +257,15 @@ export interface MeasureJob {
   para: Any;
 }
 
+/**
+ * Each paragraph's last measurement, by document, story and paragraph number (2026-12-06): after typing only the
+ * changed stretch is measured again (measure-window.ts) and spliced into it. A 7,733-character paragraph spent about a
+ * second of each re-set copying and measuring all of it for one typed word. `format` is the formatting signature without
+ * the style ranges' lengths (typing changes those); a different one measures the whole paragraph.
+ */
+const lastMeasured = new Map<string, { format: string; chars: string[]; advances: number[]; tracked: number[] }>();
+const formatOnly = (key: string): string => key.split('|').filter((_, i) => i !== 1).join('|');
+
 /** One copy to the bench holds at most this much text (leading 2 pt: about 7,000 lines fit the frame). */
 const MEASURE_CHUNK_CHARS = 200_000;
 const MEASURE_CHUNK_PARAGRAPHS = 2_000;
@@ -494,6 +504,7 @@ const ligatureCache = new Map<string, number>();
 const LIGATURE_SAMPLE = 'fi fl ff ffi ffl ft fb fh fj fk Th';
 export function clearMeasureCache(): void {
   measureCache.clear();
+  lastMeasured.clear();
 }
 
 /** Layer of the band view older versions drew; Remove still clears it from their documents. */
@@ -656,7 +667,7 @@ export class DomPort implements Port {
       /* unknown: treat every paragraph as one scale */
     }
     const out: ParagraphData[] = [];
-    const jobs: (MeasureJob & { key: string })[] = [];
+    const jobs: (MeasureJob & { key: string; slot: string; window?: MeasureWindow; recent?: { chars: string[]; advances: number[]; tracked: number[] } })[] = [];
     let start = 0;
     this.paraStarts = [];
     for (let p = 0; p < n; p++) {
@@ -673,10 +684,17 @@ export class DomPort implements Port {
         // Measure on very wide lines in the probe frame (spike S2): exact, and independent of where
         // the story currently breaks (a letter before a break loses its kerning, a space at a line
         // end has an unreliable width).
-        const key = `${measureKey(para)}\u0000${chars.join('')}`;
+        const format = measureKey(para);
+        const key = `${format}\u0000${chars.join('')}`;
         const advances = measureCache.get(key) ?? [];
         const trackedAdvances = measureCache.get(`tracked\u0000${key}`) ?? [];
-        if (!advances.length || !trackedAdvances.length) jobs.push({ index: p, start, length: chars.length, para, key });
+        const slot = `${Number(this.doc.id)}:${Number(story.id)}:${p}`;
+        if (!advances.length || !trackedAdvances.length) {
+          // After typing: only the changed stretch with a word on each side, spliced into the last measurement.
+          const recent = lastMeasured.get(slot);
+          const window = recent && recent.format === formatOnly(format) && recent.advances.length === recent.chars.length ? measureWindow(recent.chars, chars) : undefined;
+          jobs.push(window ? { index: p, start: start + window.from, length: window.to - window.from, para, key, slot, window, recent } : { index: p, start, length: chars.length, para, key, slot });
+        } else lastMeasured.set(slot, { format: formatOnly(format), chars, advances, tracked: trackedAdvances });
         const size = sizes[p]!;
         const lead = typeof leadings[p] === 'number' ? (leadings[p] as number) : (size * autoLeading[p]!) / 100;
         const hKey = `hyphen\u0000${this.probeKey(para)}`;
@@ -721,11 +739,14 @@ export class DomPort implements Port {
       const byIndex = new Map(out.map((d) => [d.index, d]));
       for (const j of jobs) {
         const m = measured.get(j.index)!;
-        measureCache.set(j.key, m.advances);
-        measureCache.set(`tracked\u0000${j.key}`, m.trackedAdvances);
+        const advances = j.window && j.recent ? spliceWidths(j.recent.advances, j.window, m.advances) : m.advances;
+        const tracked = j.window && j.recent ? spliceWidths(j.recent.tracked, j.window, m.trackedAdvances) : m.trackedAdvances;
+        measureCache.set(j.key, advances);
+        measureCache.set(`tracked\u0000${j.key}`, tracked);
         const data = byIndex.get(j.index)!;
-        data.advances = m.advances;
-        data.trackedAdvances = m.trackedAdvances;
+        data.advances = advances;
+        data.trackedAdvances = tracked;
+        lastMeasured.set(j.slot, { format: formatOnly(j.key.split('\u0000')[0]!), chars: data.chars, advances, tracked });
       }
     }
     for (const data of out) {

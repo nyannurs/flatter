@@ -278,6 +278,9 @@ async function typingTest(hooks: DevHooks, whole: boolean, quiet = false): Promi
     const start = Number(story.paragraphs.item(1).index);
     let at = start + 90;
     for (const ch of Array.from('Satzspiegel ')) {
+      // Where the cursor is now: when typing begins Flatter takes the paragraph's breaks out and moves the cursor with
+      // its text (stripEdited, 2026-12-06), as InDesign's own cursor moves.
+      at = hooks.watchInfo().cursor ?? at;
       story.insertionPoints.item(at).contents = ch;
       at++;
       hooks.typed(at);

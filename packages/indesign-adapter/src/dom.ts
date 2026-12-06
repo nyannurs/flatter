@@ -628,6 +628,42 @@ export function resetEdited(story: Any, settings: ApplySettings | undefined, edi
 }
 
 /**
+ * Typing has begun in paragraph `paragraph` (2026-12-06): take Flatter's fixed breaks, hyphens, tracking and scale out
+ * of it at once, so while the designer types it is ordinary text with InDesign's own rag, not lines broken at breaks
+ * that no longer fit (lines alternating long and very short until the re-set). The re-set after the pause sets it
+ * again. Typed hyphens and Shift+Returns stay (releaseTyped). Merges into the typing's undo step. Only for a paragraph
+ * Flatter set, and only when no paragraph was added or removed (the record's paragraph numbers must still hold).
+ * `cursor` (a story index) is put back at the same place in the text. Returns the cursor after and what was removed.
+ */
+export function stripEdited(story: Any, paragraph: number, cursor?: number): { removed: number; cursor?: number } {
+  const state = readState(story);
+  if (!state || !(state.frozen || state.set?.[String(paragraph)])) return { removed: 0 };
+  const cond = story.parent.conditions.itemByName(FROZEN_CONDITION);
+  if (!cond.isValid) return { removed: 0 };
+  return undoableMode('Flatter: Re-set', 'merge', () => {
+    releaseTyped(story, cond, paragraph, paragraph);
+    const para = story.paragraphs.item(paragraph);
+    const start = Number(para.index);
+    let offset: number | undefined;
+    if (cursor !== undefined && cursor >= start) {
+      const flatter = conditionedIn(para, cond).filter((k) => k < cursor).length;
+      offset = cursor - start - flatter;
+    }
+    const removed = unbakeScope(story, { from: paragraph, to: paragraph }, state, undefined, false);
+    let moved: number | undefined;
+    if (offset !== undefined) {
+      moved = Math.min(start + offset, Number(story.characters.length));
+      try {
+        indesign().app.select(story.insertionPoints.item(moved));
+      } catch {
+        /* a hidden document has no selection */
+      }
+    }
+    return { removed, ...(moved !== undefined ? { cursor: moved } : {}) };
+  }, story.parent);
+}
+
+/**
  * A slider tick on a preview: take the scope's breaks out, plan again with the new settings, write the new breaks.
  * The first tick of a drag opens the undo step "Flatter: Adjust"; later ticks merge into it.
  */

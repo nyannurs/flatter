@@ -17,6 +17,7 @@ import {
   isFrozen,
   hasFixedBreaks,
   resetEdited,
+  stripEdited,
   keepBench,
   closeKeptBench,
   closeStrayBenches,
@@ -137,6 +138,8 @@ interface Watch {
   benchOpen: boolean;
   /** The last re-sets, for the dev test. */
   log: { ms: number; paragraphs: string; loose: number; missed: number; timings?: Record<string, number> }[];
+  /** Paragraphs whose fixed breaks were taken out when typing began, since the last re-set (stripEdited, 2026-12-06). */
+  stripped?: Set<number>;
 }
 const state: PanelState = { dragging: false, busy: false, pending: false, style: 'aesthetic', lastAction: '' };
 
@@ -1287,6 +1290,7 @@ function resetBaseline(w: Watch): void {
   w.length = Number(w.story.length);
   w.paragraphs = Number(w.story.paragraphs.length);
   w.min = w.max = w.changedAt = undefined;
+  w.stripped = undefined;
   w.sample = cursorParagraph(w.story);
   // The next check compares the cheap signals afresh and reads the length once.
   w.cheap = undefined;
@@ -1428,6 +1432,7 @@ function pollOnce(w: Watch): void {
         w.max = Math.max(w.max ?? at, at);
       }
       w.changedAt = now;
+      calmWhileTyping(w, at);
       return;
     }
     if (w.changedAt !== undefined && now - w.changedAt >= TYPING_PAUSE_MS) {
@@ -1438,6 +1443,41 @@ function pollOnce(w: Watch): void {
     }
   } catch {
     /* the document is closing; the next poll stops */
+  }
+}
+
+/**
+ * Typing has begun in a paragraph Flatter set (2026-12-06): its fixed breaks come out at once (stripEdited), so it reads
+ * as ordinary text while the designer types instead of lines broken where they no longer fit; the re-set after the
+ * pause sets it again. Once per paragraph and burst, and not after a Return (the re-set sorts that out).
+ */
+function calmWhileTyping(w: Watch, cursor: number | undefined): void {
+  if (cursor === undefined) return;
+  try {
+    const story = w.story;
+    if (Number(story.paragraphs.length) !== w.paragraphs) return;
+    const starts = asArray(story.paragraphs.everyItem().index).map(Number);
+    const paragraph = paragraphAt(starts, cursor);
+    if (w.stripped?.has(paragraph)) return;
+    (w.stripped ??= new Set()).add(paragraph);
+    const t0 = Date.now();
+    const r = stripEdited(story, paragraph, cursor);
+    if (!r.removed) return;
+    diag.add('note', `typing in ¶${paragraph + 1}: its ${r.removed} fixed characters taken out until the re-set (${Date.now() - t0} ms)`);
+    // Flatter's own change is not typing: the watch takes the text as it is now, the edit stays located at the cursor.
+    w.length = Number(story.length);
+    w.sample = cursorParagraph(story);
+    w.cheap = undefined;
+    // Positions seen earlier in this burst: before the paragraph they stay, after it they move back by what came out,
+    // inside it they become the cursor's new place.
+    const start = starts[paragraph]!;
+    const end = starts[paragraph + 1] ?? Number.POSITIVE_INFINITY;
+    const shift = (x: number | undefined): number | undefined => (x === undefined || x < start ? x : x >= end ? x - r.removed : (r.cursor ?? x));
+    w.min = shift(w.min);
+    w.max = shift(w.max);
+    if (r.cursor !== undefined && devStory?.isValid) devCursor = r.cursor;
+  } catch {
+    /* the re-set after the pause still comes */
   }
 }
 
