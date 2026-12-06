@@ -70,6 +70,7 @@ export const MISLEADING_EN: Record<string, readonly number[]> = {
   reinstate: [4], // rein-state
   earnest: [3], // ear-nest
   father: [3], // fat-her
+  mother: [4], // moth-er (Merriam-Webster divides it so; vetoed like fat-her, designer 2026-12-06)
   reappear: [4], // reap-pear
   misled: [2], // mi-sled
   nowhere: [3], // now-here

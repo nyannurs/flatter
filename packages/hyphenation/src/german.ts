@@ -76,12 +76,17 @@ export function syllabifyPart(part: string): number[] {
     // § 112: consonant + l/r may also go to the new line together (Pro-gramm or Prog-ramm).
     if (between === 2 && CLUSTER_TAILS.has(us[b - 1]!.text) && CLUSTER_HEADS.has(us[b - 2]!.text)) cuts.add(us[b - 2]!.start);
   }
-  // Diminutive -chen after s (Häus-chen) and plural of -sche words (Ta-schen) look identical: offer no point there.
+  // Diminutive -chen after s (Häus-chen) and -sche words (Ta-schen, Men-schen) look identical. Until 2026-12-06 no
+  // point was offered there at all; now the diminutive is recognised by its stem: an umlauted word with s whose base
+  // form is in the lexicon (Häus → Haus, Näs-e → Nase, Gäns → Gans) divides Häus-chen, everything else Men-schen.
   const m = /s(chen|chens)$/.exec(part);
   if (m) {
     const sAt = part.length - m[0].length;
     cuts.delete(sAt);
     cuts.delete(sAt + 1);
+    const stem = part.slice(0, sAt + 1);
+    const diminutive = /[äöü]/.test(stem) && (STEMS.has(stem) || STEMS.has(`${stem}e`));
+    cuts.add(diminutive ? sAt + 1 : sAt);
   }
   const sorted = [...cuts].filter((c) => c > 0 && c < part.length).sort((x, y) => x - y);
   // Never separate a single vowel letter at the start or end of the part.
