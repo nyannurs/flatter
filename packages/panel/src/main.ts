@@ -1501,8 +1501,19 @@ function resetTyped(w: Watch, settle = true): void {
     // A Return splits a paragraph: the one before the cursor's is edited too.
     const from = Math.max(0, Math.min(...marks) - Math.max(0, added));
     const to = Math.max(...marks);
-    const r = resetEdited(story, undefined, { from, to, added }, cursor, LOOSE_AHEAD);
+    let r = resetEdited(story, undefined, { from, to, added }, cursor, LOOSE_AHEAD);
     if (!r) return;
+    diag.add('note', `re-set ${scopeText(r.live.scope)}: ${Date.now() - t0} ms, ${r.report.missed ? `${r.report.missed} paragraph(s) with lines InDesign broke early` : 'every line as planned'} · ${Object.entries(r.report.timings ?? {}).map(([k, v]) => `${k} ${v}`).join(', ')}`);
+    // A line InDesign broke before Flatter's break leaves a word alone on a short line (2026-12-06, the designer's long
+    // paragraph after a burst of typing): measure the paragraphs again from scratch and set them once more.
+    if (r.report.missed) {
+      clearMeasureCache();
+      const again = resetEdited(story, undefined, { from: r.live.scope.from, to: r.live.scope.to, added: 0 }, r.cursor ?? cursor, LOOSE_AHEAD);
+      if (again) {
+        r = again;
+        diag.add('note', `re-set again after a full measure: ${again.report.missed ? `${again.report.missed} still with early lines` : 'every line as planned'}`);
+      }
+    }
     // Paragraphs added or joined before or inside the preview move it: the sliders keep working on the same text
     // (audit 2026-12-04).
     const p = state.preview;
