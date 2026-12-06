@@ -91,6 +91,8 @@ interface PanelState {
   lastResult?: ApplyResult;
   /** The notes section of the report is open. */
   showNotes?: boolean;
+  /** The problems section of the report is open (closed by default, designer's wish 2026-12-06). */
+  showProblems?: boolean;
   /** The result's details (edges, strict paragraphs, tracked lines, timings) are open. */
   showDetails?: boolean;
   /** Aesthetic (strict long/short) or functional rag (ADR-021). */
@@ -589,14 +591,17 @@ function renderResult(r: ApplyResult, ms?: number, act = true): void {
     `${r.linesAsPlanned}/${r.linesPlanned} set as planned` +
       (r.oversetLines ? ` · ${r.oversetLines} overset` : '') +
       (ms !== undefined ? ` · ${seconds(ms)}` : '') +
-      (problems.length ? ` · ${problems.length} ${problems.length === 1 ? 'problem' : 'problems'} listed at the bottom` : ''),
+      (problems.length ? ` · ${problems.length} ${problems.length === 1 ? 'problem' : 'problems'} (see Problems below)` : ''),
     `${edges} ${strict}/${r.paragraphs.length} paragraphs strict. ${r.trackedLines} lines tracked, ${r.spacedLines} with adjusted word spaces${r.scaledLines ? `, ${r.scaledLines} with scaled glyphs` : ''}.` +
       (r.oversetLines ? ` ${r.oversetLines} lines overset (not visible, not set).` : '') +
       (state.lastTickMs !== undefined ? ` Last slider tick ${seconds(state.lastTickMs)}.` : ''),
   );
   const parts: string[] = [];
   if (state.lines?.length) parts.push(lineSummary(state.lines));
-  if (problems.length) parts.push(`<sp-detail>PROBLEMS (${problems.length})</sp-detail>`, ...problems);
+  if (problems.length) {
+    parts.push(`<sp-body size="XS" class="toggle" id="problemsToggle">${state.showProblems ? '▾' : '▸'} Problems (${problems.length})</sp-body>`);
+    if (state.showProblems) parts.push(...problems);
+  }
   if (hidden) parts.push(`<sp-body size="XS" class="dim">${hidden} more in overset lines (not visible, not listed).</sp-body>`);
   if (notes.length) {
     parts.push(`<sp-body size="XS" class="toggle" id="notesToggle">${state.showNotes ? '▾' : '▸'} Notes (${notes.length})</sp-body>`);
@@ -1825,6 +1830,11 @@ function init(): void {
       if (state.lastResult) renderResult(state.lastResult, state.lastMs, false);
       return;
     }
+    if (el?.id === 'problemsToggle' || el?.parentElement?.id === 'problemsToggle') {
+      state.showProblems = !state.showProblems;
+      if (state.lastResult) renderResult(state.lastResult, state.lastMs, false);
+      return;
+    }
     while (el && el.id !== 'report' && !el.dataset?.l) el = el.parentElement;
     if (el?.dataset?.l !== undefined) jumpTo(Number(el.dataset.p), Number(el.dataset.l));
   });
@@ -1844,6 +1854,7 @@ function init(): void {
         devCursor = cursor;
       },
       diagnostics: () => diagnosticsText(),
+      report: () => String($('report').innerHTML),
       events: (since = 0) => [...pointerTrace.filter((t) => t.at > since), ...tickTrace.filter((t) => t.at > since).map((t) => ({ ...t, type: 'tick' }))],
       toggle: (id: string) => {
         // A click, as the designer does: Spectrum's checkbox toggles itself and sends its own change event.
@@ -1862,7 +1873,8 @@ function init(): void {
       },
       click: (id: string) => {
         const before = state.busy;
-        $(id).dispatchEvent(new Event('click'));
+        // Bubbling, like a real click: the report's toggles are handled by the report itself.
+        $(id).dispatchEvent(new Event('click', { bubbles: true }));
         return { before, after: state.busy, status: String($('status')?.textContent ?? '') };
       },
       update: (tag?: string) => {
