@@ -6,7 +6,7 @@ import { FlatterUserError } from './errors.ts';
 import { bakeChunks, insertedLength, type BreakWrite, type TrackingWrite } from './bake-chunks.ts';
 import { typedMarks } from './typed-marks.ts';
 import { FlatterSession, type ApplyResult, type ApplySettings } from './apply.ts';
-import { asArray, CONTROL_LAYER, DomPort, indesign, localNames, readLanguageRuns, removeBands, TOOTH_LABEL, type Any } from './dom-port.ts';
+import { asArray, CONTROL_LAYER, DomPort, indesign, localNames, PROBE_LABEL, readLanguageRuns, removeBands, TOOTH_LABEL, type Any } from './dom-port.ts';
 import { paragraphLanguages, rememberLocale } from './languages.ts';
 import { valueRuns } from './runs.ts';
 import { ownedScope, pairEdited, alignPrints, paragraphAt, paragraphPrint, remapByParagraph } from './paragraph-match.ts';
@@ -806,6 +806,13 @@ export function removeFlatter(story: Any): { teethRemoved: number; settingsResto
       if (cond.isValid && withGrep(cond, () => asArray(doc.findGrep()).length === 0)) cond.remove();
     } catch {
       /* the condition stays; it is empty */
+    }
+    // The probe results (hyphenation points InDesign offered, one document label that grows with every new word) go
+    // with the last Flatter story of the document (memory review 2026-12-06).
+    try {
+      if (asArray(doc.stories.everyItem().extractLabel(STORY_LABEL)).every((l: Any) => !String(l))) doc.insertLabel(PROBE_LABEL, '');
+    } catch {
+      /* the label stays */
     }
     lap('rest');
     return { teethRemoved, settingsRestored, paragraphsNotFound: current?.lost ?? 0, timings };

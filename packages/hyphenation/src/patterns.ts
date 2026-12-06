@@ -16,6 +16,9 @@ const de = { hyphenateSync: createHyphenator(dePatterns) };
 const enGb = { hyphenateSync: createHyphenator(enGbPatterns) };
 const enUs = { hyphenateSync: createHyphenator(enUsPatterns) };
 
+/** Distinct words whose pattern points are kept (a few MB at most). */
+const PATTERN_CACHE_MAX = 50_000;
+
 function source(name: string, engine: { hyphenateSync(t: string, o?: { minWordLength?: number }): string }): HyphenationSource {
   const cache = new Map<string, number[]>();
   return {
@@ -33,6 +36,8 @@ function source(name: string, engine: { hyphenateSync(t: string, o?: { minWordLe
           if (ch === '\u00ad') pts.push(index);
           else index += ch.length;
         }
+        // Bounded by the vocabulary seen since the panel loaded (memory review 2026-12-06): start over past this.
+        if (cache.size >= PATTERN_CACHE_MAX) cache.clear();
         cache.set(key, pts);
       }
       return pts;

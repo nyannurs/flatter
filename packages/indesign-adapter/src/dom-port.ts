@@ -275,8 +275,20 @@ function rememberMeasured(slot: string, key: string, entry: { format: string; ch
     measureCache.delete(prev.key);
     measureCache.delete(`tracked\u0000${prev.key}`);
   }
+  // Re-inserted, so the Map's order is least recently measured first.
+  lastMeasured.delete(slot);
   lastMeasured.set(slot, { key, ...entry });
+  // The cache held every paragraph ever measured, documents closed hours ago included (memory review 2026-12-06): the
+  // oldest slots go once there are more than a long story's worth.
+  while (lastMeasured.size > MEASURED_SLOTS_MAX) {
+    const [oldSlot, old] = lastMeasured.entries().next().value!;
+    lastMeasured.delete(oldSlot);
+    measureCache.delete(old.key);
+    measureCache.delete(`tracked\u0000${old.key}`);
+  }
 }
+/** Paragraph measurements kept at most (a 1,013-paragraph story fits twice). */
+const MEASURED_SLOTS_MAX = 2_500;
 
 /** One copy to the bench holds at most this much text (leading 2 pt: about 7,000 lines fit the frame). */
 const MEASURE_CHUNK_CHARS = 200_000;
