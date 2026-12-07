@@ -152,7 +152,7 @@ export async function soak(hooks: DevHooks & { toggle: (id: string) => void; job
       });
       await step(name, 'Keep phrases together off', () => hooks.toggle('sense'));
       await step(name, 'Keep phrases together on', () => hooks.toggle('sense'));
-      await step(name, 'Align line ends exactly on', () => hooks.toggle('tracking'));
+      await step(name, 'Laufweite on', () => hooks.ui({ tracking: true }));
       await step(name, 'Apply to whole story', () => hooks.applyWhole(), 900000);
       const before = hooks.watchInfo().log.length;
       await step(name, 'typing a word', async () => {
@@ -172,7 +172,7 @@ export async function soak(hooks: DevHooks & { toggle: (id: string) => void; job
         await wait(800);
       });
       await step(name, 'Remove rag (button click)', () => hooks.click('remove'));
-      await step(name, 'Align line ends exactly off', () => hooks.toggle('tracking'));
+      await step(name, 'Laufweite off', () => hooks.ui({ tracking: false }));
       hooks.setTarget(undefined);
     }
   } finally {

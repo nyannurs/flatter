@@ -107,12 +107,14 @@ function render(keepInfo = false): void {
   $('maxHyphOut').textContent = String(num('maxHyph'));
   $('senseBalOut').textContent = senseLabel(num('senseBal'));
   $<HTMLInputElement>('senseBal').disabled = !checked('sense');
+  // Laufweite is on unless every limit is at zero (ADR-073).
+  const trackingOn = num('trackMax') > 0 || num('wordMin') < 100 || num('wordMax') > 100;
   $('trackMaxOut').textContent = `±${num('trackMax')}/1000 em`;
-  $<HTMLInputElement>('trackMax').disabled = !checked('tracking');
   $('wordMinOut').textContent = `${num('wordMin')} %`;
   $('wordMaxOut').textContent = `${num('wordMax')} %`;
-  $<HTMLInputElement>('wordMin').disabled = !checked('tracking');
-  $<HTMLInputElement>('wordMax').disabled = !checked('tracking');
+  $('trackHint').textContent = !trackingOn ? 'Laufweite is off: only the line breaks change.' : functionalStyle ? 'Laufweite is used only to bring a line back into the zone.' : num('edges') < 50 ? 'Laufweite is used sparingly. Move the Edges slider right to use more of it.' : 'Laufweite pulls every line onto its edge.';
+  $('edgesOut').textContent = num('edges') <= 0 ? 'calm' : num('edges') >= 100 ? 'exact' : `${num('edges')} %`;
+  $<HTMLInputElement>('edges').disabled = !trackingOn || functionalStyle;
   // Functional style draws one zone in the long band's colour.
   $('cLongName').textContent = functionalStyle ? 'Zone' : 'Long band';
   $<HTMLInputElement>('cShort').disabled = functionalStyle;
@@ -133,7 +135,8 @@ function render(keepInfo = false): void {
     hyphenation: val('hyphMode') as 'safe' | 'normal',
     sense: checked('sense'),
     senseBalance: num('senseBal') / 100,
-    tracking: { enabled: checked('tracking'), mode: 'precise', max: num('trackMax') },
+    tracking: { enabled: trackingOn, mode: 'precise', max: num('trackMax') },
+    exactEdges: num('edges') / 100,
     wordSpaceShare: (num('wordMax') - 100) / 100,
     wordSpaceMinShare: (100 - num('wordMin')) / 100,
   });
@@ -272,8 +275,8 @@ secsInput.addEventListener('input', () => {
   watching.start = now - done * watching.duration;
 });
 
-for (const id of ['chars', 'size', 'z', 'band', 'maxHyph', 'senseBal', 'trackMax', 'wordMin', 'wordMax', ...Object.keys(COLOR_INPUTS)]) $(id).addEventListener('input', schedule);
-for (const id of ['style', 'phase', 'mode', 'continuous', 'noHyph', 'hyphMode', 'sense', 'tracking', 'bands', 'markers']) $(id).addEventListener('change', schedule);
+for (const id of ['chars', 'size', 'z', 'band', 'maxHyph', 'senseBal', 'trackMax', 'wordMin', 'wordMax', 'edges', ...Object.keys(COLOR_INPUTS)]) $(id).addEventListener('input', schedule);
+for (const id of ['style', 'phase', 'mode', 'continuous', 'noHyph', 'hyphMode', 'sense', 'bands', 'markers']) $(id).addEventListener('change', schedule);
 textArea.addEventListener('input', () => {
   textEdited = true;
   schedule();

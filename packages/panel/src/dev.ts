@@ -17,7 +17,8 @@
  *   { "cmd": "forget" }                                clear the dev build's storage (self-check, update, styles)
  *   { "cmd": "watch" }                                 what the typing watcher costs and whether it runs
  *   { "cmd": "recovery" }                              automatic re-measure when lines no longer match the measurements
- *   { "cmd": "ui", "glyph": 2, "tracking": true, "dash": false, "save": "name", "load": "name", "delete": true }
+ *   { "cmd": "ui", "glyph": 2, "edges": 100, "tracking": false, "dash": false, "save": "name", "load": "name", "delete": true }
+ *       (tracking false = every limit at zero, breaks only; true = the default limits; ADR-073)
  *                                                      the panel's settings, labels and Flatter styles; optional actions
  *   { "cmd": "preview", "ticks": 10 }                  Preview with fixed breaks, then slider ticks
  *   { "cmd": "typing", "whole": false, "quiet": false } live typing after Preview (whole: after Apply to whole story)

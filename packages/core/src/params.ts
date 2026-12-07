@@ -187,6 +187,15 @@ export interface FlatterSettings {
   softBeam?: number;
   /** Tracking assist (Laufweite). Off unless enabled. */
   tracking?: Partial<TrackingRules>;
+  /**
+   * Calm spacing ↔ Exact edges (ADR-072), 0 to 1. Precise Laufweite only. Omitted means 1: every line is pulled onto its
+   * edge (1.0.0's result, line for line). Towards 0 the solver follows the order the typographic literature gives for
+   * ragged setting: breaks first (lines may stay where they fall inside their lane), hyphenation as the lever for a
+   * tighter edge (hyphens cost less), spacing last and least (each line takes the least pull, none to all of the way,
+   * that misses, spacing and the jump to its neighbours make cheapest; word spaces move before letters). The panel's
+   * default is 0.
+   */
+  exactEdges?: number;
 }
 
 export interface ResolvedParams {
@@ -217,6 +226,8 @@ export interface ResolvedParams {
   weights: Weights;
   softBeam: number;
   tracking: TrackingRules;
+  /** Calm spacing ↔ Exact edges (ADR-072), 0…1; 1 = full pull. */
+  exactEdges: number;
 }
 
 /** Spacing evenness weights (2026-12-03, tuned on the spacing bench; see ADR-045). */
@@ -348,6 +359,10 @@ export function resolveParams(settings: FlatterSettings, items: readonly Item[] 
   const variation = settings.variation ?? 0;
   if (variation < 0 || variation > 1) throw new RangeError(`variation must be within 0…1, got ${variation}`);
   const widthFactor = Math.min(2, Math.max(0.6, charsPerLine / 60));
+  const exactEdges = settings.exactEdges ?? 1;
+  if (!(exactEdges >= 0 && exactEdges <= 1)) throw new RangeError(`exactEdges must be within 0…1, got ${exactEdges}`);
+  // How much of the literature's order applies (ADR-072): 0 at Exact edges, 1 at Calm spacing.
+  const calm = 1 - exactEdges;
   const tracking: TrackingRules = {
     enabled: settings.tracking?.enabled ?? false,
     mode: settings.tracking?.mode ?? 'rescue',
@@ -392,8 +407,16 @@ export function resolveParams(settings: FlatterSettings, items: readonly Item[] 
     weights: {
       ...LANGUAGE_WEIGHTS[language],
       sense: LANGUAGE_WEIGHTS[language].sense * (settings.style === 'functional' ? 4 : 1) * senseMultiplier(settings.senseBalance ?? 0.5),
-      // Shape ↔ Sense also sets how much a precise line's miss of its edge weighs (2026-12-02).
-      edge: LANGUAGE_WEIGHTS[language].edge * shapeMultiplier(settings.senseBalance ?? 0.5),
+      // Shape ↔ Sense also sets how much a precise line's miss of its edge weighs (2026-12-02). Calm spacing (ADR-072)
+      // lowers it to 40 %, makes spacing ten times and jumps between neighbours five times as dear, and takes 40 % off
+      // the A and B hyphen costs and half off the over-budget cost: a hyphen, not a stretched line, is the lever that
+      // brings a line to its edge (Rauhsatz). Class C and X keep their price: correctness is never traded.
+      edge: LANGUAGE_WEIGHTS[language].edge * shapeMultiplier(settings.senseBalance ?? 0.5) * (1 - 0.6 * calm),
+      spacing: LANGUAGE_WEIGHTS[language].spacing * (1 + 9 * calm),
+      spacingJump: LANGUAGE_WEIGHTS[language].spacingJump * (1 + 4 * calm),
+      hyphenA: LANGUAGE_WEIGHTS[language].hyphenA * (1 - 0.4 * calm),
+      hyphenB: LANGUAGE_WEIGHTS[language].hyphenB * (1 - 0.4 * calm),
+      overBudget: LANGUAGE_WEIGHTS[language].overBudget * (1 - 0.5 * calm),
       // Line-start rules: on, a repeated first word or a dash at the start costs about as much as a hyphen before the
       // last line; off, a repeated first word keeps its old small cost and a dash costs nothing.
       sameStart: lineRules.repeatedStarts ? LINE_RULE_COST : LANGUAGE_WEIGHTS[language].sameStart,
@@ -402,6 +425,7 @@ export function resolveParams(settings: FlatterSettings, items: readonly Item[] 
     },
     softBeam: Math.max(1, Math.round(settings.softBeam ?? 48) || 48),
     tracking,
+    exactEdges,
   };
 }
 

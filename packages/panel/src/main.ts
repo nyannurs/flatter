@@ -37,8 +37,6 @@ import {
   type PreviewSession,
   type PreviewLine,
   type WholeStoryJob,
-  ZONE_MAX_SHARE,
-  BAND_MAX_SHARE,
 } from '@flatter/indesign-adapter';
 import { heartbeat, idleLoop, later, pendingCount, pumpLater, type IdleLoop, type Later } from './idle.ts';
 import { DiagnosticLog, formatDiagnostics } from './diagnostics.ts';
@@ -98,6 +96,8 @@ interface PanelState {
   verifyTimer?: Later;
   lastTickMs?: number;
   lastResult?: ApplyResult;
+  /** Breaks and levers of the last result, to tell the designer when a slider move changed no line (2026-12-07). */
+  lastLines?: string;
   /** The notes section of the report is open. */
   showNotes?: boolean;
   /** The problems section of the report is open (closed by default, designer's wish 2026-12-06). */
@@ -184,13 +184,18 @@ function idle(): void {
   if (pending) onInput();
 }
 
+/** Laufweite is on unless every limit is at zero (ADR-073): then Flatter changes nothing but the breaks. */
+function trackingOn(): boolean {
+  return num('trackMax') > 0 || num('wordMin') < 100 || num('wordMax') > 100 || num('glyphMax') > 0;
+}
+
 function settingsFromUI(): ApplySettings {
-  const tracking = checked('tracking');
+  const tracking = trackingOn();
   return {
     // Rag depth and line-end range in ems of each paragraph's type size (2026-12-06, ADR-066).
     zoneEm: num('zone'),
     bandEm: num('band'),
-    phase: picked('phase', 'long') as ApplySettings['phase'],
+    phase: picked('phase', 'auto') as ApplySettings['phase'],
     mode: picked('mode', 'strict') as ApplySettings['mode'],
     hyphenation: picked('hyphenation', 'safe') as ApplySettings['hyphenation'],
     maxConsecutiveHyphens: num('maxHyph'),
@@ -199,7 +204,15 @@ function settingsFromUI(): ApplySettings {
     continuous: checked('continuous'),
     style: state.style,
     // Laufweite in precise mode (ADR-013): every line end is pulled onto its edge, within ±max.
-    ...(tracking ? { tracking: { enabled: true, mode: 'precise' as const, max: num('trackMax'), glyphScaleMax: num('glyphMax') }, wordSpaceShare: (num('wordMax') - 100) / 100, wordSpaceMinShare: (100 - num('wordMin')) / 100 } : {}),
+    ...(tracking
+      ? {
+          tracking: { enabled: true, mode: 'precise' as const, max: num('trackMax'), glyphScaleMax: num('glyphMax') },
+          wordSpaceShare: (num('wordMax') - 100) / 100,
+          wordSpaceMinShare: (100 - num('wordMin')) / 100,
+          // Calm spacing ↔ Exact edges (ADR-072): 100 = every line onto its edge, as before the slider existed.
+          exactEdges: num('edges') / 100,
+        }
+      : {}),
     lineRules: { repeatedStarts: checked('ruleRepeat'), dashStarts: checked('ruleDash') },
   };
 }
@@ -241,13 +254,22 @@ function settingsToUI(s: ApplySettings): void {
   $('senseBal').value = (s.senseBalance ?? 0.5) * 100;
   if (s.continuous !== undefined) $('continuous').checked = s.continuous;
   state.style = s.style ?? 'aesthetic';
-  $('tracking').checked = !!s.tracking?.enabled;
-  if (s.tracking?.max !== undefined) $('trackMax').value = s.tracking.max;
+  if (!s.tracking?.enabled) {
+    // Set without Laufweite (ADR-073): every limit at zero.
+    $('trackMax').value = 0;
+    $('wordMin').value = 100;
+    $('wordMax').value = 100;
+    $('glyphMax').value = 0;
+  }
+  // Older records and styles may carry limits beyond today's slider ranges (ADR-072): the slider shows its nearest value.
+  if (s.tracking?.enabled && s.tracking.max !== undefined) $('trackMax').value = clampSlider('trackMax', s.tracking.max);
   // As in InDesign's Justification settings: minimum and maximum word spacing in percent (2026-12-03). Presets saved
   // before have one share for both directions.
-  if (s.wordSpaceShare !== undefined) $('wordMax').value = Math.round(100 + s.wordSpaceShare * 100);
-  if (s.wordSpaceShare !== undefined || s.wordSpaceMinShare !== undefined) $('wordMin').value = Math.round(100 - (s.wordSpaceMinShare ?? s.wordSpaceShare ?? 0.25) * 100);
-  $('glyphMax').value = s.tracking?.glyphScaleMax ?? 0;
+  if (s.tracking?.enabled && s.wordSpaceShare !== undefined) $('wordMax').value = clampSlider('wordMax', Math.round(100 + s.wordSpaceShare * 100));
+  if (s.tracking?.enabled && (s.wordSpaceShare !== undefined || s.wordSpaceMinShare !== undefined)) $('wordMin').value = clampSlider('wordMin', Math.round(100 - (s.wordSpaceMinShare ?? s.wordSpaceShare ?? 0.1) * 100));
+  if (s.tracking?.enabled) $('glyphMax').value = clampSlider('glyphMax', s.tracking.glyphScaleMax ?? 0);
+  // A record without the setting was set before the slider existed, with every line on its edge.
+  $('edges').value = Math.round((s.exactEdges ?? 1) * 100);
   $('ruleRepeat').checked = s.lineRules?.repeatedStarts ?? true;
   $('ruleDash').checked = s.lineRules?.dashStarts ?? true;
   syncLabels();
@@ -409,7 +431,7 @@ function showLanguage(story: Any | undefined): void {
     if (languageShown?.key !== key) languageShown = { key, name: storyLanguage(story) };
     name = languageShown.name;
   }
-  $('langNow').textContent = name && name !== 'mixed' && !knownHyphenLanguage(name) ? `Language: ${name}. Flatter's own rules cover German and English; here it uses InDesign's hyphenation only in Normal mode.` : '';
+  $('langNow').textContent = name && name !== 'mixed' && !knownHyphenLanguage(name) ? `${name}: InDesign's hyphenation only` : '';
 }
 
 function syncLabels(): void {
@@ -420,24 +442,11 @@ function syncLabels(): void {
   // Phase and the rhythm across paragraphs mean nothing without long and short lines.
   $('phase').disabled = functional;
   $('continuous').disabled = functional;
-  $('trackingLabel').textContent = functional ? 'Rescue lines outside the zone' : 'Align line ends exactly';
-  $('trackLimits').style.display = checked('tracking') ? '' : 'none';
+  // No hints on the labels (designer, 2026-12-07): the slider's value says where it stands.
+  $('edges').disabled = functional || !trackingOn();
   $('senseBal').disabled = !checked('sense');
-  $('senseLabel').textContent = `Shape ↔ Sense · ${senseHint(num('senseBal'))}`;
-  // In ems of the type size (2026-12-06); the share of the story's line is shown for orientation. The depth never takes
-  // more than ZONE_MAX_SHARE of the line and the range never more than BAND_MAX_SHARE of the depth (apply.ts): a label
-  // says when its cap bites, so a slider that no longer changes anything is not a puzzle (audit 2026-12-06).
-  const em = state.em;
-  // Aesthetic: how deep the short lines go in; Functional: the zone every line ends in.
-  const zoneName = functional ? 'Rag zone em' : 'Rag depth em';
-  const zoneCapped = !!em && num('zone') * em.size > ZONE_MAX_SHARE * em.measure;
-  $('zoneLabel').textContent = zoneCapped
-    ? `${zoneName} · ${Math.round(ZONE_MAX_SHARE * 100)} % of the line (maximum)`
-    : em
-      ? `${zoneName} · ${Math.round(((num('zone') * em.size) / em.measure) * 100)} % of the line`
-      : zoneName;
-  const bandCapped = num('band') > BAND_MAX_SHARE * num('zone') + 1e-9;
-  $('bandLabel').textContent = bandCapped ? `Line-end range em · capped at ${BAND_MAX_SHARE} × ${functional ? 'zone' : 'depth'}` : 'Line-end range em';
+  // Aesthetic: how deep the short lines go in; Functional: the zone every line ends in. In ems of the type size (ADR-066).
+  $('zoneLabel').textContent = functional ? 'Rag zone em' : 'Rag depth em';
 }
 
 /** The target story's measure and type size, for the rag depth in ems (a few reads when the story changes). */
@@ -602,13 +611,12 @@ function deletePreset(confirmed = false): void {
   setStatus(`Flatter style "${name}" deleted`, 'ok');
 }
 
-/** Shape ↔ Sense (ADR-025): what the slider position means. */
-function senseHint(v: number): string {
-  if (v <= 0) return 'Shape only';
-  if (v >= 100) return 'Sense first';
-  if (v === 50) return 'Balanced';
-  const m = senseMultiplier(v / 100);
-  return `×${m < 1 ? m.toFixed(2) : m.toFixed(1)}`;
+/** A stored value inside a slider's range (sp-slider keeps a value outside it, and reads it back). */
+function clampSlider(id: string, value: number): number {
+  const el = $(id);
+  const min = Number(el.min);
+  const max = Number(el.max);
+  return Math.min(Number.isFinite(max) ? max : value, Math.max(Number.isFinite(min) ? min : value, value));
 }
 
 function setStatus(text: string, kind: 'ok' | 'bad' | 'err' | '' = '', meta = '', details = ''): void {
@@ -626,15 +634,19 @@ function setStatus(text: string, kind: 'ok' | 'bad' | 'err' | '' = '', meta = ''
 
 function renderResult(r: ApplyResult, ms?: number, act = true): void {
   state.lastResult = r;
+  // The same lines as the tick before: the settings moved, but no line did. Said in the status, so a slider that changes
+  // nothing (a limit no line needs at Calm spacing, for example) is not mistaken for a panel that stopped working.
+  const lines = r.paragraphs.map((p) => p.plan.lines.map((l) => `${l.text.length}:${l.tracking}:${l.wordSpace}:${l.glyphScale}`).join(',')).join(';');
+  const unchanged = act && state.lastLines !== undefined && state.lastLines === lines;
+  if (act) state.lastLines = lines;
   let band = 0;
   let inRhythm = 0;
   let strict = 0;
-  let longRange = 0;
-  let shortRange = 0;
   let worstMiss = 0;
   let hidden = 0;
   const problems: string[] = [];
   const notes: string[] = [];
+  let mismatched = false;
   for (const p of r.paragraphs) {
     const visible = (line: number) => line < p.visibleLines;
     const broken = new Set(p.plan.violations.filter((v) => v.kind === 'band' || v.kind === 'contrast').map((v) => v.line));
@@ -643,8 +655,6 @@ function renderResult(r: ApplyResult, ms?: number, act = true): void {
     band += bandLines.length;
     inRhythm += bandLines.filter((l) => !broken.has(l.index)).length;
     if (p.plan.feasible) strict++;
-    longRange = Math.max(longRange, p.plan.stats.longEdgeRange);
-    shortRange = Math.max(shortRange, p.plan.stats.shortEdgeRange);
     worstMiss = Math.max(worstMiss, p.plan.stats.edgeMiss);
     // One entry per line: its problems merged, worst severity first; hints go to the notes.
     const byLine = new Map<number, Violation[]>();
@@ -671,36 +681,40 @@ function renderResult(r: ApplyResult, ms?: number, act = true): void {
       const said = m.got
         ? `InDesign ended this line at “…${m.got.text.trim()}” instead of the planned “…${m.planned.text.trim()}”.`
         : 'InDesign did not set this line (overset or hidden).';
-      problems.unshift(reportItem(p.index, m.line, 'err', `${said} Later lines shift too. Press Preview again; if it stays, the line is too tight for its line-end range.`));
+      problems.unshift(reportItem(p.index, m.line, 'err', said));
+      mismatched = true;
     }
+    if (p.unsupported.length) mismatched = true;
     for (const u of p.unsupported) problems.push(`<sp-body size="XS" class="bad">¶${p.index + 1}: contains a ${escapeHtml(u)}; Flatter cannot plan around it yet.</sp-body>`);
   }
   const allGood = inRhythm === band && r.linesAsPlanned === r.linesPlanned;
   const functional = state.style === 'functional';
+  // The bare numbers (designer, 2026-12-07: nothing explained in the panel). The tick time stays in the dev channel.
+  void ms;
   const edges = functional
     ? worstMiss > 0.05
       ? `Worst line ${worstMiss.toFixed(1)} pt outside the zone.`
-      : 'Every line ends inside the zone.'
-    : `Long lines end within ${longRange.toFixed(1)} pt of each other, short within ${shortRange.toFixed(1)} pt; worst line ${worstMiss.toFixed(1)} pt off its edge.`;
-  const seconds = (t: number) => (t < 1000 ? `${t} ms` : `${(t / 1000).toFixed(1)} s`);
+      : 'Every line inside the zone.'
+    : `Worst line ${worstMiss.toFixed(1)} pt off its edge.`;
   setStatus(
     `${allGood ? '✓' : '⚠'} ${inRhythm}/${band} lines ${functional ? 'inside the zone' : 'in rhythm'}`,
     allGood ? 'ok' : 'bad',
     `${r.linesAsPlanned}/${r.linesPlanned} set as planned` +
       (r.oversetLines ? ` · ${r.oversetLines} overset` : '') +
-      (ms !== undefined ? ` · ${seconds(ms)}` : '') +
-      (problems.length ? ` · ${problems.length} ${problems.length === 1 ? 'problem' : 'problems'} (see Problems below)` : ''),
+      (unchanged ? ' · unchanged' : '') +
+      (problems.length ? ` · ${problems.length} ${problems.length === 1 ? 'problem' : 'problems'}` : ''),
   );
-  const details =
-    `${edges} ${strict}/${r.paragraphs.length} paragraphs strict. ${r.trackedLines} lines tracked, ${r.spacedLines} with adjusted word spaces${r.scaledLines ? `, ${r.scaledLines} with scaled glyphs` : ''}.` +
-    (r.oversetLines ? ` ${r.oversetLines} lines overset (not visible, not set).` : '') +
-    (state.lastTickMs !== undefined ? ` Last slider tick ${seconds(state.lastTickMs)}.` : '');
+  const details = `${edges} ${r.trackedLines} lines tracked, ${r.spacedLines} with adjusted word spaces${r.scaledLines ? `, ${r.scaledLines} with scaled glyphs` : ''}.`;
   const parts: string[] = [];
   if (problems.length) {
     parts.push(`<sp-body size="XS" class="toggle" id="problemsToggle">${state.showProblems ? '▾' : '▸'} Problems (${problems.length})</sp-body>`);
-    if (state.showProblems) parts.push(...problems);
+    if (state.showProblems) {
+      parts.push(...problems);
+      // One sentence, once (designer, 2026-12-07): a soft rule gave way because every alternative broke a harder one.
+      if (!mismatched) parts.push('<sp-body size="XS" class="dim">Within the current settings no arrangement avoids these.</sp-body>');
+    }
   }
-  if (hidden) parts.push(`<sp-body size="XS" class="dim">${hidden} more in overset lines (not visible, not listed).</sp-body>`);
+  if (hidden) parts.push(`<sp-body size="XS" class="dim">${hidden} more in overset lines.</sp-body>`);
   // Details and notes in one section, closed by default (designer, 2026-12-06): the numbers behind the result, the
   // line-ends summary, then the notes.
   parts.push(`<sp-body size="XS" class="toggle" id="notesToggle">${state.showNotes ? '▾' : '▸'} ${notes.length ? `Details and notes (${notes.length})` : 'Details'}</sp-body>`);
@@ -755,7 +769,7 @@ function lineSummary(lines: readonly PreviewLine[]): string {
   const fin = Number.isFinite(worst);
   const text = precise
     ? `Line ends: ${landed} of ${rag.length} within 0.1 pt of their edge · ${fin ? `worst ${worst < 0.01 ? '0.00' : worst.toFixed(2)} pt` : 'some lines overset'}`
-    : `Line ends: ${landed} of ${rag.length} inside their line-end range${fin && worst > 0.1 ? ` · worst ${worst.toFixed(1)} pt outside` : ''} · Align line ends exactly puts them on the edge`;
+    : `Line ends: ${landed} of ${rag.length} inside their line-end range${fin && worst > 0.1 ? ` · worst ${worst.toFixed(1)} pt outside` : ''}`;
   return `<sp-body size="XS" class="dim">${text}</sp-body>`;
 }
 
@@ -1026,28 +1040,28 @@ function apply(action = 'Preview', fresh = false): void {
 
 // --- Apply to whole story -----------------------------------------------------------------------
 
-const RATE_KEY = 'flatter-rate';
-/**
- * Milliseconds per character of the story for Apply to whole story, first run (8 pages of three columns, 62,000
- * characters: 9.7 s with Laufweite, 2026-11-26). The panel learns the real rate on this computer after each run.
- */
-const DEFAULT_RATE = { plain: 0.12, tracking: 0.16 };
+const RATE_KEY = 'flatter-rate-paragraphs';
 
-function loadRate(tracking: boolean): number {
+/**
+ * Milliseconds per paragraph of Apply to whole story on this computer, learned from the runs so far (with and without
+ * Laufweite). No default (designer, 2026-12-07: an estimate is shown only when it can be accurate): the first run shows
+ * no time until its own speed is known, and measuring from a panel is many times slower than the figure a script gives.
+ */
+function loadRate(tracking: boolean): number | undefined {
   const r = readStorage<Record<string, unknown> | undefined>(RATE_KEY, undefined);
   const v = Number(r?.[tracking ? 'tracking' : 'plain']);
-  return v > 0 ? v : tracking ? DEFAULT_RATE.tracking : DEFAULT_RATE.plain;
+  return v > 0 ? v : undefined;
 }
 
-function storeRate(tracking: boolean, msPerChar: number): void {
-  if (!(msPerChar > 0)) return;
+function storeRate(tracking: boolean, msPerParagraph: number): void {
+  if (!(msPerParagraph > 0)) return;
   try {
     const r = JSON.parse(localStorage.getItem(RATE_KEY) ?? 'null') ?? {};
     const old = Number(r[tracking ? 'tracking' : 'plain']);
-    r[tracking ? 'tracking' : 'plain'] = old > 0 ? (old + msPerChar) / 2 : msPerChar;
+    r[tracking ? 'tracking' : 'plain'] = old > 0 ? (old + msPerParagraph) / 2 : msPerParagraph;
     localStorage.setItem(RATE_KEY, JSON.stringify(r));
   } catch {
-    /* no storage: the default estimate stays */
+    /* no storage: no estimate until a run on this computer */
   }
 }
 
@@ -1071,9 +1085,9 @@ function showEstimate(story: Any | undefined): void {
     $('estimate').textContent = '';
     return;
   }
-  const { paragraphs, chars } = storySize(story);
-  const ms = chars * loadRate(checked('tracking'));
-  $('estimate').textContent = paragraphs ? `${paragraphs} ¶ · about ${seconds(ms)}` : '';
+  const { paragraphs } = storySize(story);
+  const rate = loadRate(trackingOn());
+  $('estimate').textContent = paragraphs ? `${paragraphs} ¶${rate ? ` · about ${seconds(paragraphs * rate)}` : ''}` : '';
 }
 
 function showProgress(label: string, fraction: number, done: string, left: string): void {
@@ -1117,13 +1131,13 @@ function applyWhole(): void {
   state.cancelWhole = false;
   const settings = settingsFromUI();
   const tracking = !!settings.tracking?.enabled;
-  const { chars } = storySize(story);
-  const estimate = Math.max(1000, chars * loadRate(tracking));
+  const { paragraphs } = storySize(story);
+  const rate = loadRate(tracking);
   const t0 = Date.now();
   lockPanel(true);
   setStatus('', '');
   $('report').innerHTML = '';
-  showProgress('Measuring the text…', 0, '', `about ${seconds(estimate)}`);
+  showProgress('Measuring the text…', 0, '', rate ? `about ${seconds(paragraphs * rate)}` : '');
   const finish = () => {
     state.job = undefined;
     lockPanel(false);
@@ -1151,12 +1165,12 @@ function applyWhole(): void {
       const p = job.progress();
       if (done) {
         const r = job.result!;
-        storeRate(tracking, (Date.now() - t0) / Math.max(1, chars));
+        storeRate(tracking, (Date.now() - t0) / Math.max(1, paragraphs));
         forgetSession();
         state.storyId = storyKey(story);
         finish();
         const missed = r.missed ? ` ${r.missed} ${r.missed === 1 ? 'line' : 'lines'} did not fit and broke early.` : '';
-        setStatus(`Whole story set and frozen in ${((Date.now() - t0) / 1000).toFixed(1)} s`, r.missed ? 'bad' : 'ok', `${r.paragraphs} paragraphs, ${r.lines} lines.${missed} Cmd+Z or Unfreeze to change it.`, `${r.breaks} fixed line breaks, ${r.hyphens} with a hyphen.`);
+        setStatus(`Whole story set and frozen in ${seconds(Date.now() - t0)}`, r.missed ? 'bad' : 'ok', `${r.paragraphs} paragraphs, ${r.lines} lines.${missed}`, `${r.breaks} fixed line breaks, ${r.hyphens} with a hyphen.`);
         return;
       }
       // The bar follows the whole job (ADR-059): measuring (about two thirds of the time on long stories), planning,
@@ -1164,10 +1178,11 @@ function applyWhole(): void {
       const part = p.total ? p.done / p.total : 1;
       const overall = p.phase === 'measuring' ? 0.65 * part : p.phase === 'planning' ? 0.66 : p.phase === 'writing' ? 0.66 + 0.32 * part : 0.98;
       const elapsed = Date.now() - t0;
-      const left = overall > 0.03 ? (elapsed * (1 - overall)) / overall : Math.max(0, estimate - elapsed);
+      // The time left follows from the speed so far; before 3 % is done it is a guess from earlier runs, or nothing.
+      const left = overall > 0.03 ? (elapsed * (1 - overall)) / overall : rate ? Math.max(0, paragraphs * rate - elapsed) : undefined;
       const label = p.phase === 'measuring' ? 'Measuring the text…' : p.phase === 'planning' ? 'Planning the line breaks…' : p.phase === 'checking' ? 'Checking the lines…' : 'Writing the line breaks…';
       const doneText = p.phase === 'measuring' ? `${p.done} of ${p.total} paragraphs` : `${Math.round(overall * 100)} %`;
-      showProgress(label, overall, doneText, `about ${seconds(left)} left`);
+      showProgress(label, overall, doneText, left === undefined ? '' : `about ${seconds(left)} left`);
     } catch (e) {
       forgetSession();
       finish();
@@ -1746,6 +1761,7 @@ function selectionChanged(): void {
     // line of the wrong story (audit 2026-12-06).
     $('report').innerHTML = '';
     state.lastResult = undefined;
+    state.lastLines = undefined;
     state.lines = undefined;
     state.lastMs = undefined;
     const stored = storedSettings(story);
@@ -1951,13 +1967,36 @@ function diagnosticsText(): string {
   );
 }
 
+/** Open one of the panel's dialogs (flyout menu or dev channel); a dialog already open stays as it is. */
+function openDialog(id: string, what: string): void {
+  const d = $(id) as unknown as { open?: boolean; showModal?: () => unknown; show?: () => unknown };
+  if (d.open) return;
+  try {
+    const r = d.showModal ? d.showModal() : d.show?.();
+    Promise.resolve(r).catch(() => {});
+  } catch (e) {
+    diag.add('error', `${what} dialog: ${String((e as Error)?.message ?? e)}`);
+  }
+}
+
+/** The hyphenation settings dialog. */
+function openHyphenationSettings(): void {
+  openDialog('hyphDialog', 'hyphenation settings');
+}
+
+/** About Flatter: the version and who built it (designer, 2026-12-07). */
+function openAbout(): void {
+  $('aboutName').textContent = `Flatter ${FLATTER_VERSION}`;
+  openDialog('aboutDialog', 'about');
+}
+
 /** Copy the diagnostics to the clipboard; if the clipboard refuses, show the text to select by hand. */
 function copyDiagnostics(): void {
   const text = diagnosticsText();
   const note = $('diagnosticsNote');
   const shown = () => {
     note.style.display = '';
-    note.textContent = 'Copied. Paste it into an email or message to the developer.';
+    note.textContent = 'Copied.';
   };
   try {
     const clip = (navigator as Any).clipboard;
@@ -2015,11 +2054,11 @@ function init(): void {
   // Sliders set the text when they are let go (2026-12-05); while one moves only its label follows. Setting the text on
   // every move kept the panel busy for most of a drag, and a release that arrived meanwhile could be lost: the slider
   // then stayed stuck as if still held (designer's 184-page document), and the next click only ended that drag.
-  for (const id of ['zone', 'band', 'maxHyph', 'senseBal', 'trackMax', 'wordMin', 'wordMax', 'glyphMax']) {
+  for (const id of ['zone', 'band', 'maxHyph', 'senseBal', 'trackMax', 'wordMin', 'wordMax', 'glyphMax', 'edges']) {
     $(id).addEventListener('input', syncLabels);
     $(id).addEventListener('change', onInput);
   }
-  for (const id of ['phase', 'mode', 'hyphenation', 'sense', 'continuous', 'tracking', 'ruleRepeat', 'ruleDash']) $(id).addEventListener('change', onInput);
+  for (const id of ['phase', 'mode', 'hyphenation', 'sense', 'continuous', 'ruleRepeat', 'ruleDash']) $(id).addEventListener('change', onInput);
   $('presetPick').addEventListener('change', loadPreset);
   $('presetSave').addEventListener('click', savePreset);
   // Return in the name field saves too (audit 2026-12-06).
@@ -2030,7 +2069,7 @@ function init(): void {
   migratePresets();
   showPresets();
   // The estimate depends on Laufweite (more writes).
-  $('tracking').addEventListener('change', () => showEstimate(workingStory()));
+  for (const id of ['trackMax', 'wordMin', 'wordMax', 'glyphMax']) $(id).addEventListener('change', () => showEstimate(workingStory()));
   // Preview measures afresh each time (it was Recompute too): five paragraphs measure in well under a second.
   $('preview').addEventListener('click', () => {
     if (refuseWhileBusy()) return;
@@ -2086,6 +2125,8 @@ function init(): void {
   });
   $('update').addEventListener('click', openReleases);
   $('diagnostics').addEventListener('click', copyDiagnostics);
+  $('hyphClose').addEventListener('click', () => ($('hyphDialog') as unknown as { close: () => void }).close());
+  $('aboutClose').addEventListener('click', () => ($('aboutDialog') as unknown as { close: () => void }).close());
   diag.add('note', `panel started (${environment()})`);
   // A panel just started (opened or reloaded) is the one in use.
   claimActive();
@@ -2133,8 +2174,21 @@ function init(): void {
       applyWhole,
       ui: (cmd: Any) => {
         if (cmd.glyph !== undefined) $('glyphMax').value = Number(cmd.glyph);
-        if (cmd.tracking !== undefined) $('tracking').checked = !!cmd.tracking;
+        if (cmd.edges !== undefined) $('edges').value = Number(cmd.edges);
+        // tracking: false puts every limit at zero (breaks only); true restores the defaults (ADR-073).
+        if (cmd.tracking === false) {
+          $('trackMax').value = 0;
+          $('wordMin').value = 100;
+          $('wordMax').value = 100;
+          $('glyphMax').value = 0;
+        } else if (cmd.tracking === true) {
+          $('trackMax').value = 5;
+          $('wordMin').value = 90;
+          $('wordMax').value = 110;
+        }
         if (cmd.dash !== undefined) $('ruleDash').checked = !!cmd.dash;
+        if (cmd.hyphDialog) openHyphenationSettings();
+        if (cmd.aboutDialog) openAbout();
         if (cmd.save) {
           $('presetName').value = String(cmd.save);
           savePreset();
@@ -2160,7 +2214,7 @@ function init(): void {
           menu,
           deleteDisabled: !!$('presetDelete').disabled,
           status: String($('status').textContent),
-          glyphVisible: $('trackLimits').style.display !== 'none',
+          trackingOn: trackingOn(),
         };
       },
       setTarget: (story: Any) => {
@@ -2190,6 +2244,15 @@ try {
       flatterPanel: {
         show() {
           /* the panel's DOM is the page itself */
+        },
+        // The panel's flyout menu (≡): the hyphenation settings live in a dialog (designer, 2026-12-07).
+        menuItems: [
+          { id: 'hyphSettings', label: 'Flatter hyphenation settings…' },
+          { id: 'about', label: 'About Flatter' },
+        ],
+        invokeMenu(id: string) {
+          if (id === 'hyphSettings') openHyphenationSettings();
+          else if (id === 'about') openAbout();
         },
       },
     },

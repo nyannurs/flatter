@@ -21,9 +21,17 @@
   .choices > * { margin: 0 6px 4px 0; }
   .section { margin: 0 0 4px; }
   .dim { opacity: 0.7; }
-  #langNow { margin: 0 0 4px; }
+  #langNow { margin: 8px 0 0; }
+  #hyphDialog { padding: 0; border: none; }
+  #aboutDialog { padding: 0; border: none; }
+  .about-body { width: 240px; padding: 28px 20px 18px; text-align: center; }
+  .about-body .about-name { font-size: 26px; font-style: italic; font-weight: 400; margin: 0 0 10px; }
+  .about-body .about-by { margin: 0 0 18px; }
+  .dialog-body { width: 280px; padding: 12px 14px 8px; }
+  .dialog-body sp-detail { margin-bottom: 6px; }
   .actions { display: flex; flex-direction: row; flex-wrap: wrap; margin-top: 12px; }
   .actions > * { margin: 0 6px 6px 0; }
+  .actions-more { margin-top: 0; align-items: center; }
   #estimate { text-align: right; margin: 0 0 4px; }
   .preset-row { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; margin: 4px 0 2px; }
   .preset-row sp-textfield { flex: 1 1 90px; margin: 0 6px 4px 0; }
@@ -98,22 +106,6 @@
       </div>
     </div>
 
-    <sp-divider size="small"></sp-divider>
-    <div class="section">
-      <sp-detail>HYPHENATION</sp-detail>
-      <sp-body size="XS" id="langNow"></sp-body>
-      <sp-picker id="hyphenation" size="s" label="Hyphenation">
-        <sp-menu slot="options">
-          <sp-menu-item value="safe" selected>Safe</sp-menu-item>
-          <sp-menu-item value="normal">Normal</sp-menu-item>
-        </sp-menu>
-      </sp-picker>
-      <sp-slider id="maxHyph" min="1" max="3" step="1" value="2" show-value="true"><sp-label slot="label">Hyphens in a row</sp-label></sp-slider>
-      <sp-checkbox id="sense" checked>Keep phrases together</sp-checkbox>
-      <sp-slider id="senseBal" min="0" max="100" step="5" value="50"><sp-label slot="label" id="senseLabel">Shape ↔ Sense · Balanced</sp-label></sp-slider>
-      <sp-checkbox id="ruleRepeat" checked>No repeated first words</sp-checkbox>
-      <sp-checkbox id="ruleDash" checked>No dash at line start</sp-checkbox>
-    </div>
 
     <sp-divider size="small"></sp-divider>
     <div class="section">
@@ -122,12 +114,17 @@
         <sp-action-button id="styleAesthetic" size="s" selected>Aesthetic</sp-action-button>
         <sp-action-button id="styleFunctional" size="s">Functional</sp-action-button>
       </div>
-      <sp-checkbox id="tracking"><span id="trackingLabel">Align line ends exactly</span></sp-checkbox>
-      <div id="trackLimits" style="display: none">
-        <sp-slider id="trackMax" min="0" max="30" step="1" value="5" show-value="true"><sp-label slot="label">Letter tracking ±</sp-label></sp-slider>
-        <sp-slider id="wordMin" min="50" max="100" step="1" value="75" show-value="true"><sp-label slot="label">Word spaces minimum %</sp-label></sp-slider>
-        <sp-slider id="wordMax" min="100" max="150" step="1" value="125" show-value="true"><sp-label slot="label">Word spaces maximum %</sp-label></sp-slider>
-        <sp-slider id="glyphMax" min="0" max="3" step="0.5" value="0" show-value="true"><sp-label slot="label">Glyph scaling ± % (0 = off)</sp-label></sp-slider>
+      <!-- Laufweite (ADR-073): the limits are always shown; all at zero means breaks only, nothing tracked. -->
+      <div id="trackLimits">
+        <!-- Limits (ADR-072): about two to three times what the literature allows (letters ±5–10 per line; word spaces at most 0.015 em, Forssman),
+             so the extremes are gone while the hard edge stays possible. -->
+        <sp-slider id="trackMax" min="0" max="20" step="1" value="5" show-value="true"><sp-label slot="label">Letter tracking ±</sp-label></sp-slider>
+        <sp-slider id="wordMin" min="85" max="100" step="1" value="90" show-value="true"><sp-label slot="label">Word spaces minimum %</sp-label></sp-slider>
+        <sp-slider id="wordMax" min="100" max="115" step="1" value="110" show-value="true"><sp-label slot="label">Word spaces maximum %</sp-label></sp-slider>
+        <sp-slider id="glyphMax" min="0" max="2" step="0.5" value="0" show-value="true"><sp-label slot="label">Glyph scaling ± %</sp-label></sp-slider>
+        <!-- Calm spacing ↔ Exact edges (ADR-072): 0 = breaks first, hyphens as the lever, spacing last and least (default);
+             100 = every line pulled onto its edge (1.0.0). -->
+        <sp-slider id="edges" min="0" max="100" step="5" value="0" show-value="true"><sp-label slot="label">Calm spacing ↔ Exact edges</sp-label></sp-slider>
       </div>
       <sp-slider id="zone" min="1" max="12" step="0.1" value="5" show-value="true"><sp-label slot="label" id="zoneLabel">Rag depth em</sp-label></sp-slider>
       <sp-slider id="band" min="0.2" max="6" step="0.1" value="2.5" show-value="true"><sp-label slot="label" id="bandLabel">Line-end range em</sp-label></sp-slider>
@@ -137,9 +134,9 @@
           <sp-label class="caption">Rhythm starts</sp-label>
           <sp-picker id="phase" size="s" label="Rhythm starts">
             <sp-menu slot="options">
-              <sp-menu-item value="long" selected>Start long</sp-menu-item>
+              <sp-menu-item value="long">Start long</sp-menu-item>
               <sp-menu-item value="short">Start short</sp-menu-item>
-              <sp-menu-item value="auto">Auto</sp-menu-item>
+              <sp-menu-item value="auto" selected>Auto</sp-menu-item>
             </sp-menu>
           </sp-picker>
         </div>
@@ -158,9 +155,15 @@
   </div>
 
   <sp-divider size="small"></sp-divider>
+  <sp-body size="XS" id="langNow"></sp-body>
   <div class="actions">
     <sp-button id="preview" variant="cta">Preview</sp-button>
     <sp-button id="applyWhole" variant="secondary">Apply to whole story</sp-button>
+  </div>
+  <!-- Remove rag: the same kind of button as Apply to whole story, right under Preview (designer, 2026-12-07). -->
+  <div class="actions actions-more">
+    <sp-button id="remove" variant="secondary">Remove rag</sp-button>
+    <sp-action-button id="unfreeze" size="s" quiet style="display: none">Unfreeze</sp-action-button>
   </div>
   <sp-body size="XS" class="dim" id="estimate"></sp-body>
   <div id="progress" style="display: none">
@@ -172,10 +175,6 @@
     </div>
     <sp-action-button id="cancelWhole" size="s" quiet>Cancel</sp-action-button>
   </div>
-  <div class="quiet">
-    <sp-action-button id="unfreeze" size="s" quiet style="display: none">Unfreeze</sp-action-button>
-    <sp-action-button id="remove" size="s" quiet>Remove rag</sp-action-button>
-  </div>
 
   <sp-body size="S" id="status"></sp-body>
   <sp-body size="XS" id="meta"></sp-body>
@@ -185,10 +184,37 @@
   <!-- Problems and notes at the bottom: their length changes after every slider move, and the sliders above must not jump. -->
   <div id="report"></div>
   <!-- Copy diagnostics (ADR-057): what the panel did lately and its state, for a message to the developer. -->
-  <div class="quiet diag-row">
-    <sp-action-button id="diagnostics" size="s" quiet>Copy diagnostics</sp-action-button>
-  </div>
+  <sp-body size="XS" class="toggle diag-row" id="diagnostics">Copy diagnostics</sp-body>
   <sp-body size="XS" class="dim" id="diagnosticsNote" style="display: none"></sp-body>
+  <!-- Flatter hyphenation settings (designer, 2026-12-07): opened from the panel's flyout menu (≡). The controls keep
+       their ids, so styles, story records and the dev channel see them as before; they are read whether or not the
+       dialog is open. -->
+  <dialog id="hyphDialog">
+    <div class="dialog-body">
+      <sp-detail>FLATTER HYPHENATION SETTINGS</sp-detail>
+      <sp-picker id="hyphenation" size="s" label="Hyphenation">
+        <sp-menu slot="options">
+          <sp-menu-item value="safe" selected>Safe</sp-menu-item>
+          <sp-menu-item value="normal">Normal</sp-menu-item>
+        </sp-menu>
+      </sp-picker>
+      <sp-slider id="maxHyph" min="1" max="3" step="1" value="2" show-value="true"><sp-label slot="label">Hyphens in a row</sp-label></sp-slider>
+      <sp-checkbox id="sense" checked>Keep phrases together</sp-checkbox>
+      <sp-slider id="senseBal" min="0" max="100" step="5" value="50"><sp-label slot="label">Shape ↔ Sense</sp-label></sp-slider>
+      <sp-checkbox id="ruleRepeat" checked>No repeated first words</sp-checkbox>
+      <sp-checkbox id="ruleDash" checked>No dash at line start</sp-checkbox>
+      <div class="actions">
+        <sp-button id="hyphClose" variant="cta">Done</sp-button>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="aboutDialog">
+    <div class="about-body">
+      <sp-heading size="L" class="about-name" id="aboutName">Flatter</sp-heading>
+      <sp-body size="S" class="about-by">Built by Ramin Strauss using Claude Code</sp-body>
+      <sp-button id="aboutClose" variant="secondary">OK</sp-button>
+    </div>
+  </dialog>
   <script src="index.js"></script>
 </div>
 </body>

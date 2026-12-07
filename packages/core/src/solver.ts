@@ -8,7 +8,7 @@
  */
 import type { Item } from './items.ts';
 import { ParagraphMetrics } from './metrics.ts';
-import { lineMeasure, lineScale, opposite, resolveParams, type FlatterSettings, type ResolvedParams, type Role } from './params.ts';
+import { lineMeasure, lineScale, opposite, resolveParams, type FlatterSettings, type ResolvedParams, type Role, type Weights } from './params.ts';
 import type { Plan, PlannedLine } from './plan.ts';
 import { unitHash } from './random.ts';
 import { checkPlan, planStats } from './check.ts';
@@ -59,7 +59,8 @@ interface Node {
  * widths one unit of each adds to the line. The split minimises (t/max)² + (w/max)², the precise-mode
  * cost: each control is used, relative to its maximum, in proportion to its reach (unit × max), so the
  * maxima set the balance. When one hits its maximum the other takes the rest. Values are cut toward
- * zero, so the line never overshoots its target.
+ * zero, so the line never overshoots its target. `letterCost` (ADR-072) prices letter tracking above word
+ * spaces in the split: at 8 the letters move only once the word spaces have nearly reached their limit.
  */
 export function splitAdjustment(
   need: number,
@@ -68,14 +69,15 @@ export function splitAdjustment(
   spaceUnit: number,
   spaceMaxWider: number,
   spaceMaxNarrower = spaceMaxWider,
+  letterCost = 1,
 ): { t: number; w: number } {
   // Word spaces may widen and narrow by different amounts (minimum and maximum word spacing, 2026-12-03).
   const spaceMax = need < 0 ? spaceMaxNarrower : spaceMaxWider;
-  const A = (trackUnit * trackMax) ** 2;
+  const A = (trackUnit * trackMax) ** 2 / letterCost;
   const B = (spaceUnit * spaceMax) ** 2;
   if (A + B === 0 || need === 0) return { t: 0, w: 0 };
   const clamp = (x: number, m: number) => Math.max(-m, Math.min(m, x));
-  let t = A > 0 ? clamp((need * trackUnit * trackMax ** 2) / (A + B), trackMax) : 0;
+  let t = A > 0 ? clamp((need * trackUnit * (trackMax ** 2 / letterCost)) / (A + B), trackMax) : 0;
   let w = B > 0 ? clamp((need * spaceUnit * spaceMax ** 2) / (A + B), spaceMax) : 0;
   const rest = need - t * trackUnit - w * spaceUnit;
   if (Math.abs(rest) > 1e-9) {
@@ -116,6 +118,104 @@ const GLYPH_MIN_MISS = 0.05;
 
 /** A precise line within this of its target counts as landed (points; rounding to 0.01 units). */
 const EDGE_TOL = 0.02;
+
+/** Pulls a band line may take towards its edge with Calm spacing (ADR-072): none to all of the way. */
+const PULL_LEVELS: readonly number[] = [0, 0.25, 0.5, 0.75, 1];
+const FULL_PULL: readonly number[] = [1];
+
+/** What the precise fit of one band line needs to know (ADR-072, shared by the search and the smoothing pass). */
+interface PreciseLine {
+  avail: number;
+  /** Gap of the untracked line. */
+  gap0: number;
+  trackUnit: number;
+  spaceUnit: number;
+  ligExtra: number;
+  glyphMax: number;
+  /** Letter tracking's price against word spaces in the split (1 = the limits set the balance, ADR-015). */
+  letterCost: number;
+  /** Natural width of one word space, 0 without spaces. */
+  natural: number;
+}
+
+interface PreciseFit {
+  t: number;
+  w: number;
+  glyph: number;
+  gap: number;
+  /** Word spaces against their natural width (NaN without spaces). */
+  spacing: number;
+}
+
+/**
+ * Precise Laufweite (ADR-013, ADR-015): the letter tracking (up to its maximum), word-space tracking and glyph scaling
+ * that move the line end from its natural gap to `want`, never closer to the measure than the safety distance (unless
+ * the untracked line already is). Tracking past the ligature limit breaks ligatures (the line grows by ligExtra); a
+ * split that would just cross the limit stays below it. Without a measured limit every tracking breaks them (ADR-014).
+ */
+function fitPrecise(P: ResolvedParams, L: PreciseLine, want: number): PreciseFit {
+  const T = L.trackUnit > 0 ? P.tracking.max : 0;
+  const Wm = P.tracking.wordSpaceMax;
+  const Wn = P.tracking.wordSpaceMin;
+  const lig = (t: number) => (ligaturesBreak(P, t) ? L.ligExtra : 0);
+  const split = (need: number, Tm: number) => splitAdjustment(need, L.trackUnit, Tm, L.spaceUnit, Wm, Wn, L.letterCost);
+  let t: number;
+  let w: number;
+  if (P.tracking.ligatureBreak === undefined) {
+    ({ t, w } = split(L.gap0 - L.ligExtra - want, T));
+    if (t === 0) w = split(L.gap0 - want, 0).w;
+  } else {
+    let r = split(L.gap0 - want, T);
+    if (L.ligExtra > 0 && ligaturesBreak(P, r.t)) {
+      const broken = split(L.gap0 - L.ligExtra - want, T);
+      r = ligaturesBreak(P, broken.t) ? broken : split(L.gap0 - want, Math.max(0, Math.min(T, P.tracking.ligatureBreak - 0.01)));
+    }
+    ({ t, w } = r);
+  }
+  const after = (tt: number, ww: number) => L.gap0 - lig(tt) - tt * L.trackUnit - ww * L.spaceUnit;
+  const floorGap = Math.min(Math.max(L.gap0, 0), P.tracking.safety);
+  // Rounding guard: take back word space first, then letter tracking.
+  if (after(t, w) < floorGap - TOL && w > 0) w = Math.max(0, Math.floor((w - (floorGap - after(t, w)) / L.spaceUnit) * 100) / 100) || 0;
+  if (after(t, w) < floorGap - TOL && t > 0) t = Math.max(0, Math.floor((t - (floorGap - after(t, w)) / L.trackUnit) * 100) / 100);
+  let gap = after(t, w);
+  let glyph = 0;
+  // What letter and word-space tracking could not close, glyph scaling takes (within its maximum).
+  if (L.glyphMax > 0 && Math.abs(gap - want) > GLYPH_MIN_MISS) {
+    const gs = glyphFit(L.avail - gap, L.avail, Math.max(want, floorGap), L.glyphMax);
+    if (gs !== 0) {
+      glyph = gs;
+      gap = L.avail - (L.avail - gap) * (1 + gs / 100);
+    }
+  }
+  // Word spaces against their natural width: letter and word-space tracking both widen a space, glyph scaling scales
+  // it (2026-12-03, spacing evenness).
+  const spacing = L.natural > 0 ? (1 + ((t + w) * P.tracking.emSize) / 1000 / L.natural) * (1 + glyph / 100) - 1 : NaN;
+  return { t, w, glyph, gap, spacing };
+}
+
+/**
+ * What a precise fit costs the line on its own (ADR-072): the lever costs, the miss of its edge and the spacing, in the
+ * search's own weights. Lines outside their lane are priced out. The same sum, term by term, goes into `evaluate`.
+ */
+function preciseCost(P: ResolvedParams, W: Weights, L: PreciseLine, f: PreciseFit, target: number, lo: number, hi: number): number {
+  let cost = W.trackingPrecise * ((f.t / Math.max(1, P.tracking.max)) ** 2 + (f.w / Math.max(1, f.w < 0 ? P.tracking.wordSpaceMin : P.tracking.wordSpaceMax)) ** 2);
+  if (f.glyph !== 0) cost += W.glyphScale * (f.glyph / L.glyphMax) ** 2;
+  cost += W.edge * (Math.max(0, Math.abs(f.gap - target) - EDGE_TOL) / (0.4 * P.tracking.emSize));
+  if (W.spacing > 0 && f.spacing === f.spacing) cost += W.spacing * (f.spacing / 0.1) ** 2;
+  if (f.gap < lo - TOL || f.gap > hi + TOL) cost += 1e6;
+  return cost;
+}
+
+/**
+ * Where a pull of `k` (0…1) of the way from the natural gap to the target aims (ADR-072): a hair inside the lane, because
+ * the levers round in 0.01 steps (glyph scale: 0.01 % of the line), which could leave a line aimed exactly at the lane's
+ * edge a few hundredths of a point outside it. The full pull aims at the target itself, as before the slider existed.
+ */
+function pullWant(gap0: number, target: number, k: number, lo: number, hi: number, band: number, avail: number): number {
+  if (k === 1) return target;
+  const inset = Math.min(band / 4, 0.0002 * avail + 0.02);
+  return Math.min(hi - inset, Math.max(lo + inset, gap0 - k * (gap0 - target)));
+}
 
 /** A line that starts with a dash (LineRules.dashStarts). */
 const DASH_START = /^[–—]/;
@@ -234,6 +334,11 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
    * line that does not depend on the state before it is worked out once and shared by every state at that break
    * (2026-12-02, about twice as fast with Laufweite). The cache is emptied when the search moves to the next break.
    */
+  // Calm spacing ↔ Exact edges (ADR-072): below 1 every band line may take a part of the pull, and letter tracking
+  // moves only once the word spaces are nearly used up (word spaces first, Hochuli's order).
+  const calm = 1 - P.exactEdges;
+  const pullLevels = calm > 0 && precise && !functional ? PULL_LEVELS : FULL_PULL;
+  const letterCost = 1 + 7 * calm;
   let evalCache = new Map<number, LineEval[]>();
 
   /** Evaluate the line from break a to candidates[i] for a role and line number (no state-dependent rules). */
@@ -383,30 +488,41 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
       if (precise && (trackUnit > 0 || spaceUnit > 0)) {
         // Precise Laufweite: track letters and word spaces so the line end lands on its target, within
         // their maxima, never closer to the measure than the safety distance (unless the untracked line
-        // already is). Letter tracking also breaks up ligatures (ligExtra).
+        // already is). Letter tracking also breaks up ligatures (ligExtra). With Calm spacing (ADR-072) the
+        // line may instead take a part of the pull, none to all of the way: the cheapest by its own miss,
+        // spacing and lever costs. At Exact edges only the full pull is tried, so the result is 1.0.0's.
         const target = targetGap(P, role, g.start, scale);
-        const T = trackUnit > 0 ? P.tracking.max : 0;
-        let { t, w } = fitSplit(gap, target, T);
-        const after = (tt: number, ww: number) => gap - lig(tt) - tt * trackUnit - ww * spaceUnit;
-        const floorGap = Math.min(Math.max(gap, 0), P.tracking.safety);
-        // Rounding guard: take back word space first, then letter tracking.
-        if (after(t, w) < floorGap - TOL && w > 0) w = Math.max(0, Math.floor((w - (floorGap - after(t, w)) / spaceUnit) * 100) / 100) || 0;
-        if (after(t, w) < floorGap - TOL && t > 0) t = Math.max(0, Math.floor((t - (floorGap - after(t, w)) / trackUnit) * 100) / 100);
-        tracking = t;
-        wordSpace = w;
-        gap = after(t, w);
-        // What letter and word-space tracking could not close, glyph scaling takes (within its maximum).
-        if (glyphMax > 0 && Math.abs(gap - target) > GLYPH_MIN_MISS) {
-          const gs = glyphFit(avail - gap, avail, Math.max(target, floorGap), glyphMax);
-          if (gs !== 0) {
-            glyph = gs;
-            gap = avail - (avail - gap) * (1 + gs / 100);
+        const spaces = M.glueCount(g.start, g.end);
+        const L: PreciseLine = {
+          avail,
+          gap0: gap,
+          trackUnit,
+          spaceUnit,
+          ligExtra,
+          glyphMax,
+          letterCost,
+          natural: spaces > 0 ? M.glueWidth(g.start, g.end) / spaces : 0,
+        };
+        let f = fitPrecise(P, L, target);
+        if (pullLevels.length > 1) {
+          let bestCost = preciseCost(P, W, L, f, target, lo, hi);
+          for (let k = 0; k < pullLevels.length - 1; k++) {
+            const candidate = fitPrecise(P, L, pullWant(gap, target, pullLevels[k]!, lo, hi, band, avail));
+            const cost = preciseCost(P, W, L, candidate, target, lo, hi);
+            if (cost < bestCost) {
+              bestCost = cost;
+              f = candidate;
+            }
           }
         }
+        tracking = f.t;
+        wordSpace = f.w;
+        glyph = f.glyph;
+        gap = f.gap;
         dist = gap < lo ? lo - gap : gap > hi ? gap - hi : 0;
         if (overfull > 0 && gap >= -TOL) overfull = 0;
         pre = [
-          W.trackingPrecise * ((t / Math.max(1, P.tracking.max)) ** 2 + (w / Math.max(1, w < 0 ? P.tracking.wordSpaceMin : P.tracking.wordSpaceMax)) ** 2),
+          W.trackingPrecise * ((f.t / Math.max(1, P.tracking.max)) ** 2 + (f.w / Math.max(1, f.w < 0 ? P.tracking.wordSpaceMin : P.tracking.wordSpaceMax)) ** 2),
           glyph !== 0 ? W.glyphScale * (glyph / glyphMax) ** 2 : 0,
           overfull > 0 ? SOFT_COST.overfull * (1 + overfull) : 0,
         ];
@@ -770,6 +886,118 @@ function buildLines(M: ParagraphMetrics, P: ResolvedParams, specs: readonly Line
   });
 }
 
+/**
+ * Calm spacing ↔ Exact edges (ADR-072): the smoothing pass over the chosen lines. The search picks each band line's pull
+ * by the line's own costs; this pass may move a line to another of the pull levels when that makes the whole sequence
+ * cheaper with the jumps between neighbours counted (`Weights.spacingJump`, the search's own weight), always inside the
+ * lane. The search's own fit is among the options, so a sequence is never made dearer than the search left it. Exempt
+ * lines reset the neighbour link, as the search does. Not run at Exact edges (one level).
+ */
+function smoothPulls(M: ParagraphMetrics, P: ResolvedParams, specs: readonly LineSpec[]): LineSpec[] {
+  const W = P.weights;
+  const letterCost = 1 + 7 * (1 - P.exactEdges);
+  interface Option { f: PreciseFit; cost: number }
+  const options: (Option[] | null)[] = specs.map((spec, index) => {
+    const final = spec.b === M.n;
+    if (final || M.isForced(spec.b)) return null;
+    const g = M.geometry(spec.a, spec.b);
+    const first = spec.a < 0;
+    const avail = lineMeasure(P, index) - (first ? P.firstLineIndent : 0);
+    const scale = lineScale(P, index);
+    const Z = P.flatterzone * scale;
+    const band = P.band * scale;
+    const lo = spec.role === 'long' ? 0 : Z;
+    const hi = lo + band;
+    const target = targetGap(P, spec.role, g.start, scale);
+    const em = P.tracking.emSize;
+    const trackUnit = (em / 1000) * M.trackedChars(g.start, g.end);
+    const spaceUnit = P.tracking.wordSpaceMax > 0 || P.tracking.wordSpaceMin > 0 ? (em / 1000) * M.glueCount(g.start, g.end) : 0;
+    if (trackUnit === 0 && spaceUnit === 0) return null;
+    const spaces = M.glueCount(g.start, g.end);
+    const L: PreciseLine = {
+      avail,
+      gap0: avail - g.width,
+      trackUnit,
+      spaceUnit,
+      ligExtra: trackUnit > 0 ? M.trackedExtra(g.start, g.end) : 0,
+      glyphMax: P.tracking.glyphScaleMax,
+      letterCost,
+      natural: spaces > 0 ? M.glueWidth(g.start, g.end) / spaces : 0,
+    };
+    const opts = PULL_LEVELS.map((k) => {
+      const f = fitPrecise(P, L, pullWant(L.gap0, target, k, lo, hi, band, avail));
+      return { f, cost: preciseCost(P, W, L, f, target, lo, hi) };
+    });
+    // The search's own fit, recomputed the same way, so that it is among the options whichever level produced it.
+    const own = opts.find((o) => o.f.t === spec.tracking && o.f.w === spec.wordSpace && o.f.glyph === spec.glyph);
+    if (!own) {
+      const width = (g.width + (spec.tracking ? spec.tracking * trackUnit + (ligaturesBreak(P, spec.tracking) ? L.ligExtra : 0) : 0) + spec.wordSpace * spaceUnit) * (1 + spec.glyph / 100);
+      const f: PreciseFit = { t: spec.tracking, w: spec.wordSpace, glyph: spec.glyph, gap: avail - width, spacing: L.natural > 0 ? (1 + ((spec.tracking + spec.wordSpace) * em) / 1000 / L.natural) * (1 + spec.glyph / 100) - 1 : NaN };
+      opts.push({ f, cost: preciseCost(P, W, L, f, target, lo, hi) });
+    }
+    return opts;
+  });
+  // Cheapest sequence (Viterbi) with the search's jump cost between neighbouring band lines.
+  const n = specs.length;
+  const best: number[][] = [];
+  const from: number[][] = [];
+  let prevIdx = -1;
+  for (let i = 0; i < n; i++) {
+    const opts = options[i];
+    best.push([]);
+    from.push([]);
+    if (!opts) {
+      prevIdx = -1;
+      continue;
+    }
+    const prev = prevIdx >= 0 ? options[prevIdx]! : null;
+    for (let k = 0; k < opts.length; k++) {
+      const o = opts[k]!;
+      if (!prev) {
+        best[i]![k] = o.cost;
+        from[i]![k] = -1;
+        continue;
+      }
+      let bk = 0;
+      let bc = Infinity;
+      for (let j = 0; j < prev.length; j++) {
+        const a = o.f.spacing;
+        const b = prev[j]!.f.spacing;
+        const jump = W.spacingJump > 0 && a === a && b === b ? W.spacingJump * ((a - b) / 0.1) ** 2 : 0;
+        const cost = best[prevIdx]![j]! + jump;
+        if (cost < bc) {
+          bc = cost;
+          bk = j;
+        }
+      }
+      best[i]![k] = bc + o.cost;
+      from[i]![k] = bk;
+    }
+    prevIdx = i;
+  }
+  const pick: number[] = new Array(n).fill(-1);
+  // Walk back through each chain of band lines (chains end at exempt lines).
+  let i = n - 1;
+  while (i >= 0) {
+    if (!options[i]) {
+      i--;
+      continue;
+    }
+    let k = best[i]!.indexOf(Math.min(...best[i]!));
+    while (i >= 0 && options[i]) {
+      pick[i] = k;
+      k = from[i]![k]!;
+      i--;
+    }
+  }
+  return specs.map((spec, idx) => {
+    const opts = options[idx];
+    if (!opts) return spec;
+    const o = opts[pick[idx]!]!;
+    return { ...spec, tracking: o.f.t, wordSpace: o.f.w, glyph: o.f.glyph };
+  });
+}
+
 function specsFromNode(last: Node): LineSpec[] {
   const chain: LineSpec[] = [];
   for (let node: Node | null = last; node && !node.virtual; node = node.prev) {
@@ -906,7 +1134,10 @@ export function solveParagraph(items: readonly Item[], settings: FlatterSettings
   }
   if (!found) throw new Error('solver found no path; this is a bug (soft mode always has one)');
 
-  const lines = buildLines(M, P, specsFromNode(found.res.node));
+  let specs = specsFromNode(found.res.node);
+  // Calm spacing ↔ Exact edges (ADR-072): aesthetic precise Laufweite only; at 1 the plan is the search's own.
+  if (P.exactEdges < 1 && precise && P.style !== 'functional') specs = smoothPulls(M, P, specs);
+  const lines = buildLines(M, P, specs);
   const violations = checkPlan(lines, items, P);
   if (phaseFlipped) {
     violations.unshift({
