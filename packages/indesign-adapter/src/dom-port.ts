@@ -668,6 +668,8 @@ export class DomPort implements Port {
     const alignments = read('justification', String);
     const capLines = read('dropCapLines', Number);
     const capChars = read('dropCapCharacters', Number);
+    // Automatic bullets and numbering (ADR-074). A value that is not a list type's name counts as no list.
+    const lists = read('bulletsAndNumberingListType', (v: Any) => /BULLET|NUMBER/.test(String(v)));
     const column = this.columnWidth();
     const visibleEnd = this.visibleEnd();
     let indentsAtWrap = true;
@@ -751,6 +753,7 @@ export class DomPort implements Port {
           indentsAtWrap,
           ...(capLines[p]! > 0 && capChars[p]! > 0 ? { dropCap: { lines: capLines[p]!, chars: capChars[p]! } } : {}),
           ...(chars.includes('\u0007') ? { indentHere: true } : {}),
+          ...(lists[p] ? { list: true } : {}),
           ...(mixedScale.has(start) ? { mixedScale: true } : {}),
           ...(chars.includes('ß') && sharpSInCapitals(para) ? { unsupported: [SHARP_S_CAPS] } : {}),
         });
@@ -945,6 +948,13 @@ export class DomPort implements Port {
             [left, right] = this.wrapNarrowed(frame.page, baseline, size, col.left, col.right);
           } catch {
             /* the cap fills the line */
+          }
+        } else if (k === 0 && data?.list) {
+          // The bullet or number is not a character: the line's text starts at its first character (ADR-074).
+          try {
+            capX = Number(story.characters.item(first).horizontalOffset);
+          } catch {
+            /* where the line starts */
           }
         }
         const startX = data && ragOnLeft(data.alignment, frame.rightHand)

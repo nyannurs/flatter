@@ -190,6 +190,18 @@ describe('line measures beside text wrap (2026-12-04)', () => {
     const widths = lineMeasuresFor(data, [slot(0, 200), slot(797, 200), slot(50, 200)]);
     expect(widths).toEqual([200, 200, 150]);
   });
+
+  it('plans the first line of a numbered paragraph from where its text starts (ADR-074)', async () => {
+    const { lineMeasuresFor } = await import('../src/apply.ts');
+    // Hanging indent: left indent 20, first-line indent −20. The number stands in the indent, its text starts at 20.
+    const base = { index: 0, chars: [], advances: [], language: 'English: USA', hyphenWidth: 3, size: 10, leading: 12, measure: 180, columnWidth: 200, firstLineIndent: -20, leftIndent: 20, rightIndent: 0 };
+    const slot = (startX: number) => ({ page: 0, baseline: 100, startX, columnLeft: 0, columnRight: 200, columnBounds: [0, 200] as [number, number], size: 10 });
+    // The solver takes the first-line indent off line 1 itself: 160 − (−20) = 180, from the text start to the edge.
+    expect(lineMeasuresFor({ ...base, list: true }, [slot(20), slot(20)])).toEqual([160, 180]);
+    // Without the list mark every line gets the paragraph measure (undefined), and the solver plans line 1 as
+    // 180 − (−20) = 200 points in a line with 180 of room: the bug.
+    expect(lineMeasuresFor(base, [slot(20), slot(20)])).toBeUndefined();
+  });
 });
 
 describe('value runs (ADR-060)', () => {

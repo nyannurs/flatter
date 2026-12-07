@@ -8,7 +8,7 @@ Flatter is an InDesign plugin for ragged text (Flattersatz). It sets a strict lo
 
 ### [⬇ Download Flatter](https://github.com/nyannurs/flatter/releases/latest/download/Flatter.ccx)
 
-Version 1.0.2 · tested on macOS English InDesign 2027
+Version 1.0.3 · tested on macOS English InDesign 2027
 
 ## AI Disclaimer
 
@@ -89,7 +89,7 @@ Creative Cloud app → **Manage Plugins** → Flatter → **•••** → **Un
 
 ## Good to know
 
-- Handles left- and right-aligned text, text wrap, indents, drop caps, columns, threaded frames and InDesign's special characters.
+- Handles left- and right-aligned text, text wrap, indents, drop caps, automatic bullets and numbering, columns, threaded frames and InDesign's special characters.
 - Tested on Mac with English InDesign 2027. InDesign 2026, Windows and other InDesign languages are untested.
 - Not on the Adobe Marketplace yet, which is why Creative Cloud warns you at install.
 - Once a day Flatter asks GitHub for a newer version and shows **New version available** under its name. It sends nothing else and installs nothing by itself.

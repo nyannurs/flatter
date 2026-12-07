@@ -434,7 +434,7 @@ export class FlatterSession {
  * and every line of a paragraph with Indent to Here (2026-11-26).
  */
 function startReadBack(data: ParagraphData, i: number): boolean {
-  return (!!data.dropCap && i < data.dropCap.lines) || !!data.indentHere;
+  return (!!data.dropCap && i < data.dropCap.lines) || !!data.indentHere || (!!data.list && i === 0);
 }
 
 export function lineMeasuresFor(data: ParagraphData, slots: readonly LineSlot[]): number[] | undefined {

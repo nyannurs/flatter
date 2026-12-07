@@ -57,6 +57,12 @@ export interface ParagraphData {
   mixedScale?: boolean;
   /** The paragraph contains Indent to Here: lines after it start where its next character stands (read back). */
   indentHere?: boolean;
+  /**
+   * InDesign's automatic bullets or numbering (ADR-074): the bullet or number and its separator stand in the first line's
+   * hanging indent and are not in the text, so the first line is as wide as the read-back shows (from where its text
+   * starts). Planned from the indents alone, it came out too wide by the hanging indent (2026-12-07).
+   */
+  list?: boolean;
 }
 
 export interface ReadLine {
