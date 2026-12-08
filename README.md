@@ -8,7 +8,7 @@ Flatter is an InDesign plugin for ragged text (Flattersatz). It sets a strict lo
 
 ### [⬇ Download Flatter](https://github.com/nyannurs/flatter/releases/latest/download/Flatter.ccx)
 
-Version 1.0.3 · tested on macOS English InDesign 2027 · confirmed working on Windows
+Version 1.0.4 · tested on macOS English InDesign 2027 · 1.0.3 confirmed working on Windows
 
 ## AI Disclaimer
 
@@ -44,7 +44,7 @@ Every action is one Cmd+Z. After typing, one Cmd+Z takes back the typing and the
 - **Laufweite**: how far Flatter may move spacing to land a line. All limits at zero means breaks only.
   - **Letter tracking ±** in thousandths of an em (0–20).
   - **Word spaces minimum / maximum %** (85–115 %), as in InDesign's Justification settings.
-  - **Glyph scaling ± %** (0–2, off by default).
+  - **Glyph scaling ± %** (0–2, off by default). Used as a reserve: letters and word spaces move within their gentle limits first, scaling only finishes the lines they cannot, and the breaks are chosen to need it as rarely as possible.
   - **Calm spacing ↔ Exact edges**: Calm (default) breaks first, hyphenates rather than stretches, and moves spacing last. Exact pulls every line onto its edge within the limits.
 - **Rag depth** (Aesthetic) or **Rag zone** (Functional) and **Line-end range**, in em of the type size.
 - **Rhythm starts** (Auto by default), **Strict / Soft**, **Rhythm across paragraphs**.
