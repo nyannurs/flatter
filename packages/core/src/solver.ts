@@ -252,13 +252,35 @@ function fitPrecise(P: ResolvedParams, L: PreciseLine, want: number): PreciseFit
   return { t, w, glyph, gap, spacing };
 }
 
+/** The visible limits of the levers (ADR-076): letters in 1/1000 em, word spaces as a share of their width, scale in %. */
+const VISIBLE = { letters: 5, words: 0.1, glyph: 2 };
+
+/**
+ * What the levers of a precise line cost: the letter and word-space term, then the glyph term (added to a state's cost in
+ * this order). Priced against the panel limits, as in 1.0.3, for the choice of a line's pull at Calm spacing (ADR-072,
+ * `tiers` false) and whenever glyph scaling is off. In the break search with glyph scaling on (`tiers`, ADR-076) each
+ * lever is priced against the limit practitioners call visible, whatever the panel allows, so the search prefers break
+ * sets whose lines land with the gentle tiers and reserves scaling for paragraphs where no break set avoids it.
+ */
+function leverCosts(P: ResolvedParams, W: Weights, L: PreciseLine, t: number, w: number, glyph: number, tiers: boolean): [number, number] {
+  if (tiers && L.glyphMax > 0) {
+    const ws = L.natural > 0 ? (w * P.tracking.emSize) / 1000 / L.natural : 0;
+    return [W.trackingPrecise * ((t / VISIBLE.letters) ** 2 + (ws / VISIBLE.words) ** 2), glyph !== 0 ? W.glyphScale * (glyph / VISIBLE.glyph) ** 2 : 0];
+  }
+  return [
+    W.trackingPrecise * ((t / Math.max(1, P.tracking.max)) ** 2 + (w / Math.max(1, w < 0 ? P.tracking.wordSpaceMin : P.tracking.wordSpaceMax)) ** 2),
+    glyph !== 0 ? W.glyphScale * (glyph / L.glyphMax) ** 2 : 0,
+  ];
+}
+
 /**
  * What a precise fit costs the line on its own (ADR-072): the lever costs, the miss of its edge and the spacing, in the
  * search's own weights. Lines outside their lane are priced out. The same sum, term by term, goes into `evaluate`.
  */
 function preciseCost(P: ResolvedParams, W: Weights, L: PreciseLine, f: PreciseFit, target: number, lo: number, hi: number): number {
-  let cost = W.trackingPrecise * ((f.t / Math.max(1, P.tracking.max)) ** 2 + (f.w / Math.max(1, f.w < 0 ? P.tracking.wordSpaceMin : P.tracking.wordSpaceMax)) ** 2);
-  if (f.glyph !== 0) cost += W.glyphScale * (f.glyph / L.glyphMax) ** 2;
+  const [levers, scaling] = leverCosts(P, W, L, f.t, f.w, f.glyph, false);
+  let cost = levers;
+  if (f.glyph !== 0) cost += scaling;
   cost += W.edge * (Math.max(0, Math.abs(f.gap - target) - EDGE_TOL) / (0.4 * P.tracking.emSize));
   if (W.spacing > 0 && f.spacing === f.spacing) cost += W.spacing * (f.spacing / 0.1) ** 2;
   if (f.gap < lo - TOL || f.gap > hi + TOL) cost += 1e6;
@@ -580,11 +602,8 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
         gap = f.gap;
         dist = gap < lo ? lo - gap : gap > hi ? gap - hi : 0;
         if (overfull > 0 && gap >= -TOL) overfull = 0;
-        pre = [
-          W.trackingPrecise * ((f.t / Math.max(1, P.tracking.max)) ** 2 + (f.w / Math.max(1, f.w < 0 ? P.tracking.wordSpaceMin : P.tracking.wordSpaceMax)) ** 2),
-          glyph !== 0 ? W.glyphScale * (glyph / glyphMax) ** 2 : 0,
-          overfull > 0 ? SOFT_COST.overfull * (1 + overfull) : 0,
-        ];
+        const [levers, scaling] = leverCosts(P, W, L, f.t, f.w, glyph, true);
+        pre = [levers, scaling, overfull > 0 ? SOFT_COST.overfull * (1 + overfull) : 0];
       } else if (dist > TOL && trackUnit > 0 && !legacyLig) {
         // Tracking rescue with a known ligature limit: whole values below the limit keep the ligatures; from the limit
         // on they break (the line grows by ligExtra). Values that keep them are tried first.
