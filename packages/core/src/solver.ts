@@ -152,41 +152,100 @@ interface PreciseFit {
  * that move the line end from its natural gap to `want`, never closer to the measure than the safety distance (unless
  * the untracked line already is). Tracking past the ligature limit breaks ligatures (the line grows by ligExtra); a
  * split that would just cross the limit stays below it. Without a measured limit every tracking breaks them (ADR-014).
+ * With glyph scaling allowed the levers are used in the typographer's tiers, glyph scaling as a reserve (ADR-075);
+ * without it (the glyph slider at 0) the split and its costs are exactly 1.0.3's.
  */
 function fitPrecise(P: ResolvedParams, L: PreciseLine, want: number): PreciseFit {
   const T = L.trackUnit > 0 ? P.tracking.max : 0;
   const Wm = P.tracking.wordSpaceMax;
   const Wn = P.tracking.wordSpaceMin;
   const lig = (t: number) => (ligaturesBreak(P, t) ? L.ligExtra : 0);
-  const split = (need: number, Tm: number) => splitAdjustment(need, L.trackUnit, Tm, L.spaceUnit, Wm, Wn, L.letterCost);
-  let t: number;
-  let w: number;
-  if (P.tracking.ligatureBreak === undefined) {
-    ({ t, w } = split(L.gap0 - L.ligExtra - want, T));
-    if (t === 0) w = split(L.gap0 - want, 0).w;
-  } else {
-    let r = split(L.gap0 - want, T);
-    if (L.ligExtra > 0 && ligaturesBreak(P, r.t)) {
-      const broken = split(L.gap0 - L.ligExtra - want, T);
-      r = ligaturesBreak(P, broken.t) ? broken : split(L.gap0 - want, Math.max(0, Math.min(T, P.tracking.ligatureBreak - 0.01)));
+  /** The split within the caps Tm (letters) and Wmax/Wmin (word spaces), with the ligature limit respected. */
+  const splitLig = (need: number, Tm: number, Wmax: number, Wmin: number): { t: number; w: number } => {
+    const split = (n: number, Tc: number) => splitAdjustment(n, L.trackUnit, Tc, L.spaceUnit, Wmax, Wmin, L.letterCost);
+    if (P.tracking.ligatureBreak === undefined) {
+      let { t, w } = split(need - L.ligExtra, Tm);
+      if (t === 0) w = split(need, 0).w;
+      return { t, w };
     }
-    ({ t, w } = r);
-  }
+    let r = split(need, Tm);
+    if (L.ligExtra > 0 && ligaturesBreak(P, r.t)) {
+      const broken = split(need - L.ligExtra, Tm);
+      r = ligaturesBreak(P, broken.t) ? broken : split(need, Math.max(0, Math.min(Tm, P.tracking.ligatureBreak - 0.01)));
+    }
+    return r;
+  };
   const after = (tt: number, ww: number) => L.gap0 - lig(tt) - tt * L.trackUnit - ww * L.spaceUnit;
   const floorGap = Math.min(Math.max(L.gap0, 0), P.tracking.safety);
-  // Rounding guard: take back word space first, then letter tracking.
-  if (after(t, w) < floorGap - TOL && w > 0) w = Math.max(0, Math.floor((w - (floorGap - after(t, w)) / L.spaceUnit) * 100) / 100) || 0;
-  if (after(t, w) < floorGap - TOL && t > 0) t = Math.max(0, Math.floor((t - (floorGap - after(t, w)) / L.trackUnit) * 100) / 100);
-  let gap = after(t, w);
+  let t = 0;
+  let w = 0;
   let glyph = 0;
-  // What letter and word-space tracking could not close, glyph scaling takes (within its maximum).
-  if (L.glyphMax > 0 && Math.abs(gap - want) > GLYPH_MIN_MISS) {
-    const gs = glyphFit(L.avail - gap, L.avail, Math.max(want, floorGap), L.glyphMax);
-    if (gs !== 0) {
-      glyph = gs;
-      gap = L.avail - (L.avail - gap) * (1 + gs / 100);
+  if (L.glyphMax > 0) {
+    // Glyph as a reserve (ADR-075): the typographer's tiers. Each lever goes only as far as practitioners call invisible
+    // before the next one is touched, and only when every tier is used up does any lever go to its panel limit:
+    // letters to ±3 and word spaces to ±5 % of their natural width, glyph scaling to ±1 %, letters to ±5 and word
+    // spaces to ±10 %, glyph scaling to its limit, then letters and word spaces to theirs. Every tier adds to what the
+    // tiers before it set (a later tier never takes back or redistributes an earlier one's move); glyph scaling acts on
+    // the tracked line (i54-glyph-scale).
+    const em = P.tracking.emSize;
+    const wsCap = (share: number, m: number) => Math.min(m, L.natural > 0 ? (share * L.natural * 1000) / em : 0);
+    const tiers: readonly ({ g: number } | { T: number; Wmax: number; Wmin: number })[] = [
+      { T: Math.min(3, T), Wmax: wsCap(0.05, Wm), Wmin: wsCap(0.05, Wn) },
+      { g: Math.min(1, L.glyphMax) },
+      { T: Math.min(5, T), Wmax: wsCap(0.1, Wm), Wmin: wsCap(0.1, Wn) },
+      { g: L.glyphMax },
+      { T, Wmax: Wm, Wmin: Wn },
+    ];
+    const gapWith = (tt: number, ww: number, gg: number) => (gg === 0 ? after(tt, ww) : L.avail - (L.avail - after(tt, ww)) * (1 + gg / 100));
+    /**
+     * Adds the letter and word-space tracking that closes `left` (tracked width still missing, positive = widen) within
+     * the headroom the tier's caps leave in that direction, the ligature limit respected as in the plain split.
+     */
+    const addSplit = (left: number, Tcap: number, Wmax: number, Wmin: number) => {
+      const Th = Math.max(0, left >= 0 ? Tcap - t : Tcap + t);
+      const Wh = Math.max(0, left >= 0 ? Wmax - w : Wmin + w);
+      const sp = (n: number, Tc: number) => splitAdjustment(n, L.trackUnit, Tc, L.spaceUnit, Wh, Wh, L.letterCost);
+      let d = sp(left, Th);
+      // Ligatures that break (or mend) with this move change the width by `broke`: the move must fit with that too.
+      const broke = lig(t + d.t) - lig(t);
+      if (broke !== 0) {
+        const d2 = sp(left - broke, Th);
+        if (lig(t + d2.t) - lig(t) === broke) d = d2;
+        else {
+          // Stay below the limit (without a measured limit: every tracking breaks them, so the letters stay).
+          const limit = P.tracking.ligatureBreak === undefined ? 0 : P.tracking.ligatureBreak - 0.01;
+          d = sp(left, Math.max(0, Math.min(Th, limit - t)));
+        }
+      }
+      t += d.t;
+      w += d.w;
+    };
+    for (const tier of tiers) {
+      const miss = gapWith(t, w, glyph) - want;
+      if (Math.abs(miss) <= EDGE_TOL) break;
+      if ('g' in tier) {
+        // A miss that small is not worth a visible change of the glyphs (GLYPH_MIN_MISS, as without the tiers).
+        if (!(tier.g > 0) || Math.abs(miss) <= GLYPH_MIN_MISS) continue;
+        glyph = glyphFit(L.avail - after(t, w), L.avail, Math.max(want, floorGap), tier.g);
+      } else {
+        // The tracked width that lands on `want` once the glyph scale is applied, against the tracked line so far.
+        addSplit((L.avail - want) / (1 + glyph / 100) - (L.avail - after(t, w)), tier.T, tier.Wmax, tier.Wmin);
+      }
     }
+    // The levers round to 0.01: a move that could not land exactly may leave a hair; nothing is -0.
+    t = t || 0;
+    w = w || 0;
+    // Rounding guard on the scaled line: take back word space first, then letter tracking.
+    const scale = 1 + glyph / 100;
+    if (gapWith(t, w, glyph) < floorGap - TOL && w > 0) w = Math.max(0, Math.floor((w - (floorGap - gapWith(t, w, glyph)) / (L.spaceUnit * scale)) * 100) / 100) || 0;
+    if (gapWith(t, w, glyph) < floorGap - TOL && t > 0) t = Math.max(0, Math.floor((t - (floorGap - gapWith(t, w, glyph)) / (L.trackUnit * scale)) * 100) / 100);
+  } else {
+    ({ t, w } = splitLig(L.gap0 - want, T, Wm, Wn));
+    // Rounding guard: take back word space first, then letter tracking.
+    if (after(t, w) < floorGap - TOL && w > 0) w = Math.max(0, Math.floor((w - (floorGap - after(t, w)) / L.spaceUnit) * 100) / 100) || 0;
+    if (after(t, w) < floorGap - TOL && t > 0) t = Math.max(0, Math.floor((t - (floorGap - after(t, w)) / L.trackUnit) * 100) / 100);
   }
+  const gap = glyph === 0 ? after(t, w) : L.avail - (L.avail - after(t, w)) * (1 + glyph / 100);
   // Word spaces against their natural width: letter and word-space tracking both widen a space, glyph scaling scales
   // it (2026-12-03, spacing evenness).
   const spacing = L.natural > 0 ? (1 + ((t + w) * P.tracking.emSize) / 1000 / L.natural) * (1 + glyph / 100) - 1 : NaN;
@@ -655,6 +714,8 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
       for (let k = 0; k < pre.length; k++) cost += pre[k]!;
       // Neighbouring lines with word spaces of different width make an uneven texture (2026-12-03).
       if (W.spacingJump > 0 && !exempt && !node.exempt && e.spacing === e.spacing && node.spacing === node.spacing) cost += W.spacingJump * ((e.spacing - node.spacing) / 0.1) ** 2;
+      // Neighbouring lines scaled by different amounts differ in their grey (ADR-075): 2 % of scale weighs like 10 % of spacing.
+      if (W.spacingJump > 0 && !exempt && !node.exempt && e.glyph !== node.glyph) cost += W.spacingJump * ((e.glyph - node.glyph) / 2) ** 2;
 
       if (!exempt && functional) {
         if (!node.exempt) {
@@ -963,7 +1024,8 @@ function smoothPulls(M: ParagraphMetrics, P: ResolvedParams, specs: readonly Lin
       for (let j = 0; j < prev.length; j++) {
         const a = o.f.spacing;
         const b = prev[j]!.f.spacing;
-        const jump = W.spacingJump > 0 && a === a && b === b ? W.spacingJump * ((a - b) / 0.1) ** 2 : 0;
+        let jump = W.spacingJump > 0 && a === a && b === b ? W.spacingJump * ((a - b) / 0.1) ** 2 : 0;
+        if (W.spacingJump > 0 && o.f.glyph !== prev[j]!.f.glyph) jump += W.spacingJump * ((o.f.glyph - prev[j]!.f.glyph) / 2) ** 2;
         const cost = best[prevIdx]![j]! + jump;
         if (cost < bc) {
           bc = cost;
