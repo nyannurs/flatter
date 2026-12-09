@@ -8,7 +8,7 @@ Flatter is an InDesign plugin for ragged text (Flattersatz). It sets a strict lo
 
 ### [⬇ Download Flatter](https://github.com/nyannurs/flatter/releases/latest/download/Flatter.ccx)
 
-Version 1.0.4 · tested on macOS English InDesign 2027 · 1.0.3 confirmed working on Windows
+Version 1.0.5 · tested on macOS English InDesign 2027 · 1.0.3 confirmed working on Windows
 
 ## AI Disclaimer
 
