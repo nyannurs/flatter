@@ -4,7 +4,7 @@
  * (plan §7.4), and every break that pays one is reported.
  *
  * Costs are in solver units. For scale: a class B hyphen costs about 120 in
- * German, a line's distance from its target at most about 1.
+ * German (240 in English), a point of edge miss about 100.
  */
 import type { BreakCostRule } from '@flatter/core';
 import type { HyphenLanguage } from './types.ts';
@@ -25,10 +25,12 @@ export interface SenseCosts {
 }
 
 export const DEFAULT_SENSE_COSTS: SenseCosts = {
-  article: 30,
-  preposition: 20,
-  oneLetter: 30,
-  pronoun: 10,
+  // About the price of a syllable hyphen (class B: 120 in German), so a line ending on "die" or "für" is avoided where
+  // a hyphen or another break is open (ADR-079; until 2026-12-09: 30, 20, 30, 10, a tie-breaker only).
+  article: 150,
+  preposition: 120,
+  oneLetter: 150,
+  pronoun: 60,
   numberUnit: 300,
   date: 120,
   initials: 120,

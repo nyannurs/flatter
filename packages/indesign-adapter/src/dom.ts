@@ -418,8 +418,16 @@ function unbakeScope(story: Any, scope: { from: number; to: number }, state: Sto
   for (let p = scope.from; p <= scope.to; p++) {
     const para = story.paragraphs.item(p);
     if (!para.isValid) break;
-    const t = state?.tracking?.[String(p)];
-    const v = state?.scale?.[String(p)];
+    let t = state?.tracking?.[String(p)];
+    let v = state?.scale?.[String(p)];
+    // The paragraph's last character is never tracked or scaled by Flatter (its last line is exempt): a value there
+    // other than the record is the designer's own, set for the whole paragraph after Flatter recorded the base. It
+    // becomes the new base instead of being overwritten (audit 2026-12-09).
+    if (t !== undefined || v !== undefined) {
+      const last = para.characters.lastItem();
+      if (t !== undefined) t = adoptBase(state!, 'tracking', p, Number(last.tracking));
+      if (v !== undefined) v = adoptBase(state!, 'scale', p, Number(last.horizontalScale));
+    }
     if (t !== undefined) para.texts.item(0).tracking = t;
     if (v !== undefined) para.texts.item(0).horizontalScale = v;
   }
@@ -793,8 +801,7 @@ export function removeFlatter(story: Any): { teethRemoved: number; settingsResto
       }
       for (const [attribute, entries] of byAttribute) settingsRestored += writeParagraphRuns(paras, attribute, entries);
       lap('settings');
-      resetTrackingTo(story, state.tracking);
-      resetScaleTo(story, state.scale);
+      restoreBases(story, state);
       lap('trackingAndScale');
       if (state.storyOriginals.opticalMarginAlignment) story.storyPreferences.opticalMarginAlignment = true;
       for (const f of asArray(story.textContainers)) if (state.storyOriginals.ignoreWrap?.[String(f.id)]) f.textFramePreferences.ignoreWrap = true;
@@ -946,8 +953,7 @@ export function startWholeStory(story: Any, settings: ApplySettings = {}): Whole
       state = current?.state ?? { version: 1, settings, originals: {}, storyOriginals: {}, appliedAt: '' };
       // Tracking from an earlier rag back to the base first: everything after (settings, measuring, inserting the
       // breaks) is several times slower in text split into thousands of tracking ranges (2026-11-19).
-      resetTrackingTo(story, state.tracking);
-      resetScaleTo(story, state.scale);
+      restoreBases(story, state);
       state.settings = settings;
       delete state.frozen;
       delete state.set;
@@ -1143,8 +1149,7 @@ function unfreezeInPlace(story: Any, given?: StoryState): number {
   if (cond.isValid && (state?.frozen || state?.baked)) {
     // Tracking back to each paragraph's base first: removing characters from text split into thousands of tracking
     // ranges cost about 30 ms each, from whole paragraphs a few (2026-11-19).
-    resetTrackingTo(story, state.tracking);
-    resetScaleTo(story, state.scale);
+    restoreBases(story, state);
     removed = removeMarked(story, cond);
   }
   // The per-character fallback only for a frozen story whose GREP change removed nothing: it reads every '-' and
@@ -1169,6 +1174,50 @@ function unfreezeInPlace(story: Any, given?: StoryState): number {
     story.insertLabel(STORY_LABEL, JSON.stringify(state));
   }
   return removed;
+}
+
+/** The record's base, or the paragraph's current value when the designer changed it since (see unbakeScope). */
+function adoptBase(state: StoryState, kind: 'tracking' | 'scale', p: number, current: number): number {
+  const record = state[kind]!;
+  const key = String(p);
+  if (Number.isFinite(current) && Math.abs(current - record[key]!) > 0.005) record[key] = current;
+  return record[key]!;
+}
+
+/**
+ * Each recorded paragraph's tracking and scale back to its base, after taking the designer's own whole-paragraph
+ * changes as the new bases (audit 2026-12-09). The story's style ranges are read once, not every paragraph.
+ */
+function restoreBases(story: Any, state: StoryState): void {
+  const kinds = (['tracking', 'scale'] as const).filter((k) => state[k] && Object.keys(state[k]!).length);
+  if (kinds.length) {
+    try {
+      const starts = asArray(story.paragraphs.everyItem().index).map(Number);
+      const length = Number(story.length);
+      const ranges = story.textStyleRanges.everyItem();
+      const index = asArray(ranges.index).map(Number);
+      for (const kind of kinds) {
+        const values = asArray(kind === 'tracking' ? ranges.tracking : ranges.horizontalScale).map(Number);
+        for (const key of Object.keys(state[kind]!)) {
+          const p = Number(key);
+          if (!(p >= 0 && p < starts.length)) continue;
+          const last = (starts[p + 1] ?? length) - 1;
+          let lo = 0;
+          let hi = index.length - 1;
+          while (lo < hi) {
+            const mid = (lo + hi + 1) >> 1;
+            if (index[mid]! <= last) lo = mid;
+            else hi = mid - 1;
+          }
+          if (index.length) adoptBase(state, kind, p, values[lo]!);
+        }
+      }
+    } catch {
+      /* the record's bases as they are */
+    }
+  }
+  resetTrackingTo(story, state.tracking);
+  resetScaleTo(story, state.scale);
 }
 
 /** Each recorded paragraph's tracking back to its base (whole paragraphs, one write each). */

@@ -78,3 +78,18 @@ describe('glyph scaling', () => {
     expect(first.tracking).toBe(1);
   });
 });
+
+describe('Hyphens in a row in Soft mode (ADR-077)', () => {
+  it('holds when the rest of the paragraph has to give way', () => {
+    const p = buildParagraph(`${GERMAN_SAMPLE} ${GERMAN_SAMPLE}`, { measure: mono, hyphenate: every3('A') });
+    let soft = 0;
+    for (let measure = 120; measure <= 320; measure += 4) {
+      for (const max of [1, 2]) {
+        const plan = solveParagraph(p, { measure, flatterzone: 20, band: 10, mode: 'soft', maxConsecutiveHyphens: max });
+        if (plan.solvedAs === 'soft') soft++;
+        expect(plan.violations.filter((v) => v.kind === 'consecutive-hyphens'), `measure ${measure}, max ${max}`).toEqual([]);
+      }
+    }
+    expect(soft).toBeGreaterThan(50);
+  });
+});

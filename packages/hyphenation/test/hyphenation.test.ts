@@ -201,6 +201,15 @@ describe('audit fixes (2026-12-03)', () => {
     expect(safe(us, 'therapists')).not.toContain('the-');
     expect(safe(us, 'legends')).toBe('legends');
   });
+  it('vetoes misleading English divisions in derived words (audit 2026-12-09)', () => {
+    for (const h of [us, gb]) {
+      expect(cls(h, 'motherhood', 4) ?? 'X').toBe('X');
+      expect(cls(h, 'motherland', 4) ?? 'X').toBe('X');
+      expect(cls(h, 'reappearance', 4) ?? 'X').toBe('X');
+      expect(cls(h, 'notably', 3) ?? 'X').toBe('X');
+      expect(cls(h, 'legendary', 3) ?? 'X').toBe('X');
+    }
+  });
   it('keeps a vetoed point vetoed where a German word splits into parts in more than one way', () => {
     expect(cls(de, 'Bergerfahrung', 6)).toBe('X');
   });

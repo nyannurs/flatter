@@ -46,7 +46,7 @@ Every action is one Cmd+Z. After typing, one Cmd+Z takes back the typing and the
   - **Word spaces minimum / maximum %** (85–115 %), as in InDesign's Justification settings.
   - **Glyph scaling ± %** (0–2, off by default). Used as a reserve: letters and word spaces move within their gentle limits first, scaling only finishes the lines they cannot, and the breaks are chosen to need it as rarely as possible.
   - **Calm spacing ↔ Exact edges**: Calm (default) breaks first, hyphenates rather than stretches, and moves spacing last. Exact pulls every line onto its edge within the limits.
-- **Rag depth** (Aesthetic) or **Rag zone** (Functional) and **Line-end range**, in em of the type size.
+- **Rag depth** (Aesthetic) or **Rag zone** (Functional) and **Line-end range**, in em of the type size. By default the depth follows the column width (a sixth of the measure); untick **Rag depth from column width** to set it yourself.
 - **Rhythm starts** (Auto by default), **Strict / Soft**, **Rhythm across paragraphs**.
 - **Flatter hyphenation settings** (panel menu ≡): **Safe** or **Normal** divisions, **Hyphens in a row** (1–3), **Keep phrases together** with **Shape ↔ Sense**, **No repeated first words**, **No dash at line start**.
 

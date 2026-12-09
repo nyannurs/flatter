@@ -366,8 +366,11 @@ function isPause(item: Item | undefined): boolean {
   return item?.type === 'box' && /[.,;:!?)\]»«"”“–—]$/.test(item.text ?? '');
 }
 
-/** exact: every line ends at the next candidate (scores one given set of breaks, see scoreBreaks). */
-function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: boolean, allowTracking: boolean, exact = false): DPResult | null {
+/**
+ * exact: every line ends at the next candidate (scores one given set of breaks, see scoreBreaks).
+ * hyphenRule: Hyphens in a row is hard even when the rest is soft (ADR-077).
+ */
+function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: boolean, allowTracking: boolean, exact = false, hyphenRule = false): DPResult | null {
   const precise = allowTracking && P.tracking.enabled && P.tracking.mode === 'precise';
   const functional = P.style === 'functional';
   // Functional style: Laufweite (letters and word spaces) rescues lines that would end outside the zone.
@@ -775,7 +778,7 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
             flagged = true;
             consec = node.consec + 1;
             if (consec > P.maxConsecutiveHyphens) {
-              if (hard) return 'next';
+              if (hard || hyphenRule) return 'next';
               cost += SOFT_COST.consecutiveHyphens;
             }
           }
@@ -992,8 +995,12 @@ function smoothPulls(M: ParagraphMetrics, P: ResolvedParams, specs: readonly Lin
     const em = P.tracking.emSize;
     const trackUnit = (em / 1000) * M.trackedChars(g.start, g.end);
     const spaceUnit = P.tracking.wordSpaceMax > 0 || P.tracking.wordSpaceMin > 0 ? (em / 1000) * M.glueCount(g.start, g.end) : 0;
-    if (trackUnit === 0 && spaceUnit === 0) return null;
     const spaces = M.glueCount(g.start, g.end);
+    // A line no lever can move keeps its fit, but stays in the chain: its neighbours must keep their contrast to it.
+    if (trackUnit === 0 && spaceUnit === 0) {
+      const width = g.width * (1 + spec.glyph / 100);
+      return [{ f: { t: spec.tracking, w: spec.wordSpace, glyph: spec.glyph, gap: avail - width, spacing: NaN }, cost: 0 }];
+    }
     const L: PreciseLine = {
       avail,
       gap0: avail - g.width,
@@ -1019,6 +1026,7 @@ function smoothPulls(M: ParagraphMetrics, P: ResolvedParams, specs: readonly Lin
   });
   // Cheapest sequence (Viterbi) with the search's jump cost between neighbouring band lines.
   const n = specs.length;
+  const contrasts = specs.map((_, index) => P.contrast * lineScale(P, index));
   const best: number[][] = [];
   const from: number[][] = [];
   let prevIdx = -1;
@@ -1045,6 +1053,10 @@ function smoothPulls(M: ParagraphMetrics, P: ResolvedParams, specs: readonly Lin
         const b = prev[j]!.f.spacing;
         let jump = W.spacingJump > 0 && a === a && b === b ? W.spacingJump * ((a - b) / 0.1) ** 2 : 0;
         if (W.spacingJump > 0 && o.f.glyph !== prev[j]!.f.glyph) jump += W.spacingJump * ((o.f.glyph - prev[j]!.f.glyph) / 2) ** 2;
+        // The long/short contrast between neighbours holds as in the search (audit 2026-12-09): the search's own fits
+        // keep it, so in Strict mode a sequence that breaks it is never the cheapest.
+        const diff = specs[i]!.role === 'short' ? o.f.gap - prev[j]!.f.gap : prev[j]!.f.gap - o.f.gap;
+        if (diff < contrasts[i]! - TOL) jump += SOFT_COST.contrast;
         const cost = best[prevIdx]![j]! + jump;
         if (cost < bc) {
           bc = cost;
@@ -1181,10 +1193,10 @@ export function solveParagraph(items: readonly Item[], settings: FlatterSettings
         ? ['long', 'short']
         : [P.phase];
 
-  const pick = (roles: Role[], hard: boolean, tracking: boolean): { res: DPResult; role: Role } | null => {
+  const pick = (roles: Role[], hard: boolean, tracking: boolean, hyphenRule = false): { res: DPResult; role: Role } | null => {
     let best: { res: DPResult; role: Role } | null = null;
     for (const role of roles) {
-      const res = runDP(M, P, role, hard, tracking);
+      const res = runDP(M, P, role, hard, tracking, false, hyphenRule);
       if (res && (!best || res.node.cost < best.res.node.cost)) best = { res, role };
     }
     return best;
@@ -1211,7 +1223,9 @@ export function solveParagraph(items: readonly Item[], settings: FlatterSettings
   }
   if (!found) {
     solvedAs = 'soft';
-    found = pick(requested, false, track);
+    // Soft mode gives way on bands, contrast and the last line, but keeps Hyphens in a row (ADR-077); only a paragraph
+    // that cannot be set without breaking it (a run of hyphenated words that do not fit) lets it go as a cost.
+    found = pick(requested, false, track, true) ?? pick(requested, false, track);
   }
   if (!found) throw new Error('solver found no path; this is a bug (soft mode always has one)');
 

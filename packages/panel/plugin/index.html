@@ -127,6 +127,8 @@
         <sp-slider id="edges" min="0" max="100" step="5" value="0" show-value="true"><sp-label slot="label">Calm spacing ↔ Exact edges</sp-label></sp-slider>
       </div>
       <sp-slider id="zone" min="1" max="12" step="0.1" value="2" show-value="true"><sp-label slot="label" id="zoneLabel">Rag depth em</sp-label></sp-slider>
+      <!-- ADR-078: by default the depth follows each paragraph's column width (W/6, W/7 in narrow columns). -->
+      <sp-checkbox id="zoneAuto" checked>Rag depth from column width</sp-checkbox>
       <sp-slider id="band" min="0.2" max="6" step="0.1" value="1" show-value="true"><sp-label slot="label" id="bandLabel">Line-end range em</sp-label></sp-slider>
       <!-- UXP does not render a picker's label attribute: each picker gets a caption line of its own (audit 2026-12-06). -->
       <div class="row">

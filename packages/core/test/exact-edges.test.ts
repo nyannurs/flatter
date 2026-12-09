@@ -110,3 +110,22 @@ describe('Calm spacing ↔ Exact edges (ADR-072)', () => {
     expect(solveParagraph(sample, functional(0)).lines).toEqual(solveParagraph(sample, functional()).lines);
   });
 });
+
+describe('Calm spacing keeps the long/short contrast (audit 2026-12-09)', () => {
+  it('never turns a strict plan infeasible, with an explicit contrast or varying measures', () => {
+    const twice = buildParagraph(`${GERMAN_SAMPLE} ${GERMAN_SAMPLE}`, { measure: mono, hyphenate: every3('A') });
+    const base = { flatterzone: 60, band: 30, exactEdges: 0, tracking: { enabled: true, mode: 'precise' as const, max: 5, emSize: 10, wordSpaceMax: 25, wordSpaceMin: 25 } };
+    let strict = 0;
+    for (let measure = 180; measure <= 315; measure += 5) {
+      for (const contrast of [undefined, 51]) {
+        const plan = solveParagraph(twice, { ...base, measure, ...(contrast ? { contrast } : {}) });
+        if (plan.solvedAs !== 'strict') continue;
+        strict++;
+        expect(plan.violations.filter((v) => v.severity === 'error'), `measure ${measure}, contrast ${contrast}`).toEqual([]);
+      }
+      const varying = solveParagraph(twice, { ...base, measure, lineMeasures: [measure, measure - 40, measure, measure - 20] });
+      if (varying.solvedAs === 'strict') expect(varying.violations.filter((v) => v.severity === 'error'), `varying ${measure}`).toEqual([]);
+    }
+    expect(strict).toBeGreaterThan(10);
+  });
+});

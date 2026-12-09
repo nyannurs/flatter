@@ -203,7 +203,7 @@ export function createHyphenator(opts: HyphenatorOptions): Hyphenator {
     }
 
     // Hard rules: never relaxed, independent of any dictionary.
-    const misleading = german ? undefined : mapIndices(lookupInflected(MISLEADING, key, EN_ENDINGS)?.value ?? [], toWord);
+    const misleading = german ? undefined : mapIndices((lookupInflected(MISLEADING, key, EN_ENDINGS) ?? lookupDerived(MISLEADING, key))?.value ?? [], toWord);
     for (const p of [...points.values()]) {
       const i = p.index;
       if (n < minWordLength) veto(i, `word shorter than ${minWordLength} letters`);
@@ -322,6 +322,19 @@ const DE_ENDINGS = ['', 'e', 'en', 'n', 's', 'es', 'er', 'ern', 'se', 'sen', 'se
 const EN_ENDINGS = ['', 's', 'es', 'ed', 'd', 'ing', 'er', 'ers', 'ly'];
 
 /** Find a listed word that equals the key or the key minus an inflectional ending. */
+/**
+ * Derived words keep a misleading split of their stem: moth-erhood, not-ably, leg-endary (audit 2026-12-09). The
+ * longest listed stem the word starts with wins; a stem ending in e also matches without it (notable → notably).
+ */
+function lookupDerived<T>(map: Map<string, T>, key: string): { value: T; length: number } | undefined {
+  let best: { value: T; length: number } | undefined;
+  for (const [stem, value] of map) {
+    const bare = stem.endsWith('e') ? stem.slice(0, -1) : stem;
+    if ((key.startsWith(stem) || key.startsWith(bare)) && (!best || stem.length > best.length)) best = { value, length: stem.length };
+  }
+  return best;
+}
+
 function lookupInflected<T>(map: Map<string, T>, key: string, endings: readonly string[]): { value: T; length: number } | undefined {
   for (const e of endings) {
     if (!key.endsWith(e)) continue;

@@ -29,6 +29,7 @@ import {
   isUserError,
   paragraphAt,
   changedParagraphs,
+  autoZone,
   inPoints,
   asArray,
   type SelfCheckResult,
@@ -173,6 +174,11 @@ function forgetSession(): void {
   state.scope = undefined;
   state.failed = undefined;
   state.recovery = undefined;
+  // The Preview's result goes with it: Details clicked after Apply to whole story showed its old numbers (audit 2026-12-09).
+  state.lastResult = undefined;
+  state.lastLines = undefined;
+  state.lines = undefined;
+  $('report').innerHTML = '';
 }
 
 /** The panel is free again: catch up with selection changes made meanwhile, then run a slider move that waited. */
@@ -194,6 +200,7 @@ function settingsFromUI(): ApplySettings {
   return {
     // Rag depth and line-end range in ems of each paragraph's type size (2026-12-06, ADR-066).
     zoneEm: num('zone'),
+    ...(checked('zoneAuto') ? { zoneAuto: true } : {}),
     bandEm: num('band'),
     phase: picked('phase', 'auto') as ApplySettings['phase'],
     mode: picked('mode', 'strict') as ApplySettings['mode'],
@@ -244,6 +251,8 @@ function settingsToUI(s: ApplySettings): void {
   const measureEm = state.em ? state.em.measure / state.em.size : DEFAULT_MEASURE_EM;
   const zoneEm = s.zoneEm ?? (s.zoneShare !== undefined ? toEm(s.zoneShare * measureEm) : undefined);
   if (zoneEm !== undefined) $('zone').value = zoneEm;
+  // Records and styles saved before 2026-12-09 have a depth in em and keep it (ADR-078).
+  $('zoneAuto').checked = s.zoneAuto === true;
   const bandEm = s.bandEm ?? (s.bandShare !== undefined && zoneEm !== undefined ? toEm(s.bandShare * zoneEm) : undefined);
   if (bandEm !== undefined) $('band').value = bandEm;
   if (s.phase) pick('phase', s.phase);
@@ -268,8 +277,9 @@ function settingsToUI(s: ApplySettings): void {
   if (s.tracking?.enabled && s.wordSpaceShare !== undefined) $('wordMax').value = clampSlider('wordMax', Math.round(100 + s.wordSpaceShare * 100));
   if (s.tracking?.enabled && (s.wordSpaceShare !== undefined || s.wordSpaceMinShare !== undefined)) $('wordMin').value = clampSlider('wordMin', Math.round(100 - (s.wordSpaceMinShare ?? s.wordSpaceShare ?? 0.1) * 100));
   if (s.tracking?.enabled) $('glyphMax').value = clampSlider('glyphMax', s.tracking.glyphScaleMax ?? 0);
-  // A record without the setting was set before the slider existed, with every line on its edge.
-  $('edges').value = Math.round((s.exactEdges ?? 1) * 100);
+  // A record with Laufweite but without the setting was set before the slider existed, with every line on its edge. A
+  // record set with every limit at zero stores none: the slider keeps its place (audit 2026-12-09: it jumped to Exact).
+  if (s.tracking?.enabled) $('edges').value = Math.round((s.exactEdges ?? 1) * 100);
   $('ruleRepeat').checked = s.lineRules?.repeatedStarts ?? true;
   $('ruleDash').checked = s.lineRules?.dashStarts ?? true;
   syncLabels();
@@ -447,6 +457,15 @@ function syncLabels(): void {
   $('senseBal').disabled = !checked('sense');
   // Aesthetic: how deep the short lines go in; Functional: the zone every line ends in. In ems of the type size (ADR-066).
   $('zoneLabel').textContent = functional ? 'Rag zone em' : 'Rag depth em';
+  $('zoneAuto').textContent = functional ? 'Rag zone from column width' : 'Rag depth from column width';
+  // From the column width (ADR-078): the slider shows the depth of the selected story's first paragraph, greyed out.
+  const auto = checked('zoneAuto');
+  $('zone').disabled = auto;
+  if (auto && state.em && state.em.size > 0) {
+    const measureEm = state.em.measure / state.em.size;
+    // About two characters per em of measure, for the narrow-column rule (the adapter counts the real text).
+    $('zone').value = Math.max(1, Math.min(12, toEm(autoZone(state.em.measure, measureEm * 2) / state.em.size)));
+  }
 }
 
 /** The target story's measure and type size, for the rag depth in ems (a few reads when the story changes). */
@@ -1577,8 +1596,13 @@ function pollOnce(w: Watch): void {
         /* no document */
       }
       if (undone) {
-        noteWatch('undone', { redo: String(w.story.parent.redoName) });
-        resetBaseline(w);
+        noteWatch('undone', { redo: String(w.story.parent.redoName), length, base: w.baseLength });
+        // Back to the text as Flatter left it: nothing to re-set. Otherwise an earlier edit of this burst is still there
+        // (typing in ¶A, then in ¶B, Cmd+Z takes back only ¶B; audit 2026-12-09: ¶A stayed without its breaks), or a
+        // Redo brought one back: the burst stays pending and is re-set when the cursor leaves the story. Paragraphs the
+        // undo gave back their breaks are taken out again when typed in.
+        if (w.changedAt === undefined || length === w.baseLength) resetBaseline(w);
+        else w.stripped = undefined;
         return;
       }
       const cursor = cursorIn(w.story);
@@ -2059,6 +2083,10 @@ function init(): void {
     $(id).addEventListener('change', onInput);
   }
   for (const id of ['phase', 'mode', 'hyphenation', 'sense', 'continuous', 'ruleRepeat', 'ruleDash']) $(id).addEventListener('change', onInput);
+  $('zoneAuto').addEventListener('change', () => {
+    syncLabels();
+    onInput();
+  });
   $('presetPick').addEventListener('change', loadPreset);
   $('presetSave').addEventListener('click', savePreset);
   // Return in the name field saves too (audit 2026-12-06).
@@ -2105,8 +2133,6 @@ function init(): void {
     state.showDetails = !state.showDetails;
     $('detailsToggle').textContent = state.showDetails ? '▾ Details' : '▸ Details';
     $('details').style.display = state.showDetails && $('details').textContent ? '' : 'none';
-    // The line-ends summary in the report opens and closes with it.
-    if (state.lastResult) renderResult(state.lastResult, state.lastMs, false);
   });
   $('report').addEventListener('click', (e: Any) => {
     let el = e.target;
@@ -2173,6 +2199,7 @@ function init(): void {
       watchInfo: () => ({ poll: { ...pollStats, at: undefined, gaps: undefined, gapMax: Math.max(0, ...pollStats.gaps), gapsOver300: pollStats.gaps.filter((g) => g > 300).length, gapMedian: [...pollStats.gaps].sort((a, b) => a - b)[pollStats.gaps.length >> 1] ?? 0, mean: pollStats.n ? pollStats.total / pollStats.n : 0, idle: watcher().idle, restarts: watcher().restarts() }, cursor: devCursor, watching: !!state.watch, storyId: state.watch?.storyId, log: state.watch?.log ?? [], benchOpen: state.watch?.benchOpen, status: String($('status')?.textContent ?? '') }),
       applyWhole,
       ui: (cmd: Any) => {
+        if (cmd.zoneAuto !== undefined) $('zoneAuto').checked = !!cmd.zoneAuto;
         if (cmd.glyph !== undefined) $('glyphMax').value = Number(cmd.glyph);
         if (cmd.edges !== undefined) $('edges').value = Number(cmd.edges);
         // tracking: false puts every limit at zero (breaks only); true restores the defaults (ADR-073).
@@ -2225,6 +2252,9 @@ function init(): void {
       apply: () => apply(),
       verify: () => tick(),
       slide: (zone: number) => {
+        // A depth in em means the slider, not the column width (ADR-078).
+        $('zoneAuto').checked = false;
+        syncLabels();
         $('zone').value = zone;
         onInput();
       },
