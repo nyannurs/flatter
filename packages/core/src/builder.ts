@@ -13,6 +13,8 @@ import type { Language } from './params.ts';
 export interface HyphenationPoint {
   index: number;
   quality: HyphenClass;
+  /** One letter short of the minimum before the hyphen: Forssman's emergency rule (ADR-080). */
+  emergency?: boolean;
 }
 
 /** Extra cost for breaking between two words (Sinneinheiten hook, plan §2A.6). */
@@ -139,8 +141,8 @@ export function buildParagraph(text: string, opts: BuildOptions): Item[] {
               at: lead + p.index,
               penalty: (prefix) =>
                 interrupted
-                  ? { ...hyphenPenalty(prefix, p.quality), cost: interruptionCost, reason: 'Hyphenated word directly before a dash, parenthesis or quotation mark.' }
-                  : hyphenPenalty(prefix, p.quality),
+                  ? { ...hyphenPenalty(prefix, p.quality, p.emergency), cost: interruptionCost, reason: 'Hyphenated word directly before a dash, parenthesis or quotation mark.' }
+                  : hyphenPenalty(prefix, p.quality, p.emergency),
             });
           }
         }
@@ -176,8 +178,8 @@ export function buildParagraph(text: string, opts: BuildOptions): Item[] {
     return out;
   }
 
-  function hyphenPenalty(prefix: string, quality: HyphenClass): Penalty {
-    return { type: 'penalty', width: measure(prefix + '-') - measure(prefix), flagged: true, quality };
+  function hyphenPenalty(prefix: string, quality: HyphenClass, emergency?: boolean): Penalty {
+    return { type: 'penalty', width: measure(prefix + '-') - measure(prefix), flagged: true, quality, ...(emergency ? { emergency: true } : {}) };
   }
 
   function eligible(core: string): boolean {

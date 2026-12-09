@@ -366,6 +366,7 @@ async function typingTest(hooks: DevHooks, whole: boolean, quiet = false): Promi
  *  details  Preview, Apply to whole story, then Details: the status stays, no old report appears.
  *  edges    a Flatter style saved with every limit at zero no longer moves Calm ↔ Exact to Exact.
  *  depth    Rag depth from column width: on, the slider shows a sixth of the measure in em.
+ *  letters  the letters on each side of a hyphen (ADR-080): moving them measures again; every hyphen keeps them.
  */
 async function auditTest(hooks: DevHooks): Promise<unknown> {
   const id = require('indesign');
@@ -455,7 +456,29 @@ async function auditTest(hooks: DevHooks): Promise<unknown> {
     const edgesOk = edges.exactEdges === 0;
 
     removeFlatter(story);
-    return { pass: depthOk && undoOk && detailsOk && edgesOk, depthOk, depth, undoOk, undo, detailsOk, details, edgesOk, edges };
+
+    // letters: after a Preview, the letter sliders move: Flatter measures again and every hyphen keeps the letters.
+    hooks.ui({ minBefore: 3, minAfter: 4, emergency: true });
+    hooks.apply();
+    await idle();
+    hooks.ui({ minBefore: 5, minAfter: 5, emergency: false });
+    hooks.slide(2);
+    await idle();
+    const action = (hooks.result() as Any)?.action;
+    const sides: [number, number][] = [];
+    const count = (t: string) => t.replace(/[^\p{L}]/gu, '').length;
+    for (let k = 0; k < Number(story.paragraphs.length); k++) {
+      const lines = (story.paragraphs.item(k).lines.everyItem().contents as Any[]).map(String);
+      lines.forEach((line, i) => {
+        if (!/\p{L}-\n$/u.test(line) || i + 1 >= lines.length) return;
+        sides.push([count(line.replace(/-\n$/, '').split(/\s/).pop()!.split('-').pop()!), count(lines[i + 1]!.split(/[\s-]/)[0]!)]);
+      });
+    }
+    const letters = { action, hyphens: sides.length, minBefore: Math.min(99, ...sides.map((x) => x[0])), minAfter: Math.min(99, ...sides.map((x) => x[1])) };
+    const lettersOk = /hyphenation setting changed/.test(String(action)) && letters.minBefore >= 5 && letters.minAfter >= 5;
+    hooks.ui({ minBefore: 3, minAfter: 4, emergency: true, zoneAuto: true });
+    removeFlatter(story);
+    return { pass: depthOk && undoOk && detailsOk && edgesOk && lettersOk, depthOk, depth, undoOk, undo, detailsOk, details, edgesOk, edges, lettersOk, letters };
   } finally {
     hooks.typed(undefined);
     hooks.setTarget(undefined);

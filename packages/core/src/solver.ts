@@ -23,6 +23,8 @@ export const SOFT_COST = {
   consecutiveHyphens: 1e7,
   bandSlope: 1e6,
   lastLineRule: 1e6,
+  /** A division under the emergency rule (ADR-080): taken only where it saves a broken rule, and as few as possible. */
+  emergency: 1e6,
 } as const;
 
 interface Node {
@@ -369,8 +371,9 @@ function isPause(item: Item | undefined): boolean {
 /**
  * exact: every line ends at the next candidate (scores one given set of breaks, see scoreBreaks).
  * hyphenRule: Hyphens in a row is hard even when the rest is soft (ADR-077).
+ * emergency: divisions under Forssman's emergency rule may be used (ADR-080).
  */
-function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: boolean, allowTracking: boolean, exact = false, hyphenRule = false): DPResult | null {
+function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: boolean, allowTracking: boolean, exact = false, hyphenRule = false, emergency = true): DPResult | null {
   const precise = allowTracking && P.tracking.enabled && P.tracking.mode === 'precise';
   const functional = P.style === 'functional';
   // Functional style: Laufweite (letters and word spaces) rescues lines that would end outside the zone.
@@ -773,6 +776,10 @@ function runDP(M: ParagraphMetrics, P: ResolvedParams, startRole: Role, hard: bo
           // Functional style: breaks belong at reading pauses, after punctuation (judged once per item).
           if (functional && !pauseBefore(b)) cost += W.pauseless;
         } else if (it.type === 'penalty') {
+          if (it.emergency) {
+            if (!emergency) return 'next';
+            cost += SOFT_COST.emergency;
+          }
           cost += it.cost ?? 0;
           if (it.flagged) {
             flagged = true;
@@ -1193,10 +1200,14 @@ export function solveParagraph(items: readonly Item[], settings: FlatterSettings
         ? ['long', 'short']
         : [P.phase];
 
+  // Forssman's emergency rule (ADR-080): divisions one letter short of the minimum wait until the strict rhythm cannot
+  // be kept without them, in either phase.
+  const hasEmergency = items.some((it) => it.type === 'penalty' && it.emergency === true);
+  let emergency = !hasEmergency;
   const pick = (roles: Role[], hard: boolean, tracking: boolean, hyphenRule = false): { res: DPResult; role: Role } | null => {
     let best: { res: DPResult; role: Role } | null = null;
     for (const role of roles) {
-      const res = runDP(M, P, role, hard, tracking, false, hyphenRule);
+      const res = runDP(M, P, role, hard, tracking, false, hyphenRule, emergency);
       if (res && (!best || res.node.cost < best.res.node.cost)) best = { res, role };
     }
     return best;
@@ -1213,16 +1224,24 @@ export function solveParagraph(items: readonly Item[], settings: FlatterSettings
   let phaseFlipped = false;
   let found: { res: DPResult; role: Role } | null = null;
   if (P.mode === 'strict') {
-    found = precise ? pick(requested, true, true) : (pick(requested, true, false) ?? (track ? pick(requested, true, true) : null));
-    if (!found && requested.length === 1 && P.style !== 'functional') {
-      // Plan §4.3 step 1: try the other phase.
-      const other = [opposite(requested[0]!)];
-      found = precise ? pick(other, true, true) : (pick(other, true, false) ?? (track ? pick(other, true, true) : null));
-      phaseFlipped = found !== null;
+    const strict = (): void => {
+      found = precise ? pick(requested, true, true) : (pick(requested, true, false) ?? (track ? pick(requested, true, true) : null));
+      if (!found && requested.length === 1 && P.style !== 'functional') {
+        // Plan §4.3 step 1: try the other phase.
+        const other = [opposite(requested[0]!)];
+        found = precise ? pick(other, true, true) : (pick(other, true, false) ?? (track ? pick(other, true, true) : null));
+        phaseFlipped = found !== null;
+      }
+    };
+    strict();
+    if (!found && !emergency) {
+      emergency = true;
+      strict();
     }
   }
   if (!found) {
     solvedAs = 'soft';
+    emergency = true;
     // Soft mode gives way on bands, contrast and the last line, but keeps Hyphens in a row (ADR-077); only a paragraph
     // that cannot be set without breaking it (a run of hyphenated words that do not fit) lets it go as a cost.
     found = pick(requested, false, track, true) ?? pick(requested, false, track);

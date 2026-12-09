@@ -28,6 +28,14 @@ export interface ApplySettings extends Omit<FlatterSettings, 'measure' | 'langua
   zoneShare?: number;
   /** Band as a share of the Flatterzone (panel sliders before 2026-12-06; kept for stored settings). */
   bandShare?: number;
+  /**
+   * Letters that stay before a hyphen and go to the next line (panel: hyphenation settings, ADR-080). Defaults 2 and 3,
+   * the hard floors, for records saved before 2026-12-09; the panel's defaults are 3 and 4.
+   */
+  minBefore?: number;
+  minAfter?: number;
+  /** Forssman's emergency rule: one letter fewer before the hyphen, only when the strict rhythm needs it (ADR-080). */
+  emergencyHyphens?: boolean;
   /** Continue the long/short rhythm across paragraphs. */
   continuous?: boolean;
   /** Sinneinheiten penalties; default on for German, off for English. */
@@ -168,7 +176,8 @@ interface Working {
  */
 export class FlatterSession {
   private readonly port: Port;
-  private readonly hyphenators = new Map<HyphenLanguage, Hyphenator>();
+  /** Per language and letter limits (ADR-080): a handful of entries at most. */
+  private readonly hyphenators = new Map<string, Hyphenator>();
   private work: Working[] = [];
   private current: ReadLine[] = [];
   /** The read-back lines per paragraph (one pass over `current`, instead of a filter per paragraph and call). */
@@ -202,6 +211,7 @@ export class FlatterSession {
   /** Probe and build the items of these measured paragraphs (in story order, after the ones added before). */
   addParagraphs(list: readonly ParagraphData[]): void {
     const settings = this.settings;
+    const limits = hyphenLimits(settings);
     for (const data of list) {
       const text = data.chars.join('');
       // Only spaces or line breaks: nothing to rag (and no line to compare).
@@ -250,7 +260,13 @@ export class FlatterSession {
         // InDesign's own points go through our exception lists and hard rules too (a point only InDesign offers is C at
         // best, X when a rule forbids it).
         const ours = known ? this.hyphenator(known).points(w, offered) : [];
-        return mergePoints(ours, offered);
+        // The designer's letters before and after (ADR-080), for InDesign's own points in other languages too; a
+        // division one letter short before the hyphen waits for the emergency rule.
+        const n = Array.from(w).length;
+        if (n < limits.minWord) return [];
+        return mergePoints(ours, offered)
+          .filter((p) => p.index >= limits.floor && n - p.index >= limits.after)
+          .map((p) => (p.index < limits.before ? { ...p, emergency: true } : p));
       };
       const sense = settings.sense ?? lang.startsWith('de');
       // A drop cap hangs beside the lines: its characters take no room in the first line.
@@ -423,8 +439,10 @@ export class FlatterSession {
   }
 
   private hyphenator(lang: HyphenLanguage): Hyphenator {
-    let h = this.hyphenators.get(lang);
-    if (!h) this.hyphenators.set(lang, (h = createHyphenator({ language: lang })));
+    const { floor, after, minWord } = hyphenLimits(this.settings);
+    const key = `${lang}|${floor}|${after}|${minWord}`;
+    let h = this.hyphenators.get(key);
+    if (!h) this.hyphenators.set(key, (h = createHyphenator({ language: lang, minBefore: floor, minAfter: after, minWordLength: minWord })));
     return h;
   }
 }
@@ -462,6 +480,16 @@ export function lineMeasuresFor(data: ParagraphData, slots: readonly LineSlot[])
   return out.every((m) => Math.abs(m - data.measure) < 0.01) ? undefined : out;
 }
 
+/** Letters before and after a hyphen (ADR-080): never below the hard floors 2 and 3 (plan §5.3). */
+export function hyphenLimits(settings: Pick<ApplySettings, 'minBefore' | 'minAfter' | 'emergencyHyphens'>): { before: number; after: number; floor: number; minWord: number } {
+  const clamp = (v: number | undefined, lo: number, d: number) => Math.min(6, Math.max(lo, Math.round(Number.isFinite(v) ? v! : d)));
+  const before = clamp(settings.minBefore, 2, 2);
+  const after = clamp(settings.minAfter, 3, 3);
+  // The emergency rule takes one letter off the front, never below the floor of 2.
+  const floor = settings.emergencyHyphens && before > 2 ? before - 1 : before;
+  return { before, after, floor, minWord: Math.max(6, floor + after) };
+}
+
 /**
  * The automatic rag depth (ADR-078): W/6, W/7 below NARROW_COLUMN_CHARS characters per line. Inside the 12–20 % of the
  * measure Wermuth found in good Flattersatz (plan §2A), and never Rauhsatz (below W/10).
@@ -496,7 +524,7 @@ export function zoneAndBand(settings: ApplySettings, measure: number, size: numb
 function solve(items: Item[], w: Pick<Working, 'data' | 'spaceWidth'>, settings: ApplySettings, startRole: Role | undefined, widths?: readonly number[]): Plan {
   const { data, spaceWidth } = w;
   const lang = hyphenLanguage(data.language);
-  const { continuous: _c, sense: _s, zoneEm, zoneAuto, bandEm, zoneShare, bandShare, wordSpaceShare, wordSpaceMinShare, ...rest } = settings;
+  const { continuous: _c, sense: _s, zoneEm, zoneAuto, bandEm, zoneShare, bandShare, wordSpaceShare, wordSpaceMinShare, minBefore: _b, minAfter: _a, emergencyHyphens: _e, ...rest } = settings;
   // The solver's own default zone depends on the characters per line (W/7 in a narrow column), so the band is clamped
   // against the default this paragraph would get.
   const { flatterzone, band } = zoneAndBand(settings, data.measure, data.size, rest.charsPerLine ?? estimateCharsPerLine(items, data.measure));

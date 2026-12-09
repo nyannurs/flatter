@@ -48,7 +48,7 @@ Every action is one Cmd+Z. After typing, one Cmd+Z takes back the typing and the
   - **Calm spacing ↔ Exact edges**: Calm (default) breaks first, hyphenates rather than stretches, and moves spacing last. Exact pulls every line onto its edge within the limits.
 - **Rag depth** (Aesthetic) or **Rag zone** (Functional) and **Line-end range**, in em of the type size. By default the depth follows the column width (a sixth of the measure); untick **Rag depth from column width** to set it yourself.
 - **Rhythm starts** (Auto by default), **Strict / Soft**, **Rhythm across paragraphs**.
-- **Flatter hyphenation settings** (panel menu ≡): **Safe** or **Normal** divisions, **Hyphens in a row** (1–3), **Keep phrases together** with **Shape ↔ Sense**, **No repeated first words**, **No dash at line start**.
+- **Flatter hyphenation settings** (panel menu ≡): **Safe** or **Normal** divisions, **Hyphens in a row** (1–3), **Letters before / after a hyphen** (3 and 4 by default; one letter fewer before only when nothing else fits), **Keep phrases together** with **Shape ↔ Sense**, **No repeated first words**, **No dash at line start**.
 
 Flatter hyphenates each word by its InDesign dictionary language. Its own rules cover German and English; other languages use InDesign's hyphenation.
 

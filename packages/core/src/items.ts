@@ -58,6 +58,11 @@ export interface Penalty {
    * hyphenation budget but do count towards consecutive hyphenated lines.
    */
   quality?: HyphenClass;
+  /**
+   * Forssman's emergency rule (Detailtypografie, ADR-080): a division one letter short of the minimum before the hyphen.
+   * Used only when the paragraph cannot keep its strict rhythm without it.
+   */
+  emergency?: boolean;
   /** Mandatory break (forced line break inside the paragraph). */
   forced?: boolean;
   /** Extra cost for breaking here, on top of the class cost. */

@@ -206,6 +206,9 @@ function settingsFromUI(): ApplySettings {
     mode: picked('mode', 'strict') as ApplySettings['mode'],
     hyphenation: picked('hyphenation', 'safe') as ApplySettings['hyphenation'],
     maxConsecutiveHyphens: num('maxHyph'),
+    minBefore: num('minBefore'),
+    minAfter: num('minAfter'),
+    emergencyHyphens: checked('emergencyHyph'),
     sense: checked('sense'),
     senseBalance: num('senseBal') / 100,
     continuous: checked('continuous'),
@@ -259,6 +262,10 @@ function settingsToUI(s: ApplySettings): void {
   if (s.mode) pick('mode', s.mode);
   if (s.hyphenation) pick('hyphenation', s.hyphenation);
   if (s.maxConsecutiveHyphens) $('maxHyph').value = s.maxConsecutiveHyphens;
+  // Records and styles saved before 2026-12-09 were set with 2 and 3 letters and no emergency rule (ADR-080).
+  $('minBefore').value = s.minBefore ?? 2;
+  $('minAfter').value = s.minAfter ?? 3;
+  $('emergencyHyph').checked = s.emergencyHyphens === true;
   if (s.sense !== undefined) $('sense').checked = s.sense;
   $('senseBal').value = (s.senseBalance ?? 0.5) * 100;
   if (s.continuous !== undefined) $('continuous').checked = s.continuous;
@@ -283,6 +290,14 @@ function settingsToUI(s: ApplySettings): void {
   $('ruleRepeat').checked = s.lineRules?.repeatedStarts ?? true;
   $('ruleDash').checked = s.lineRules?.dashStarts ?? true;
   syncLabels();
+}
+
+/** Dev channel only: the hyphenation dialog's layout, measured by the `ui` command's `peek` (2026-12-09). */
+let devDialogLayout: unknown;
+/** A control's box in the panel, rounded (dev measurements). */
+function box(id: string): { top: number; bottom: number; left: number; right: number } | undefined {
+  const r = $(id).getBoundingClientRect?.();
+  return r ? { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right) } : undefined;
 }
 
 /** Dev channel only: a story to work on instead of the selection (in a hidden throwaway document). */
@@ -455,6 +470,8 @@ function syncLabels(): void {
   // No hints on the labels (designer, 2026-12-07): the slider's value says where it stands.
   $('edges').disabled = functional || !trackingOn();
   $('senseBal').disabled = !checked('sense');
+  // The emergency rule takes a letter off the minimum before the hyphen: nothing to take at 2.
+  $('emergencyHyph').disabled = num('minBefore') <= 2;
   // Aesthetic: how deep the short lines go in; Functional: the zone every line ends in. In ems of the type size (ADR-066).
   $('zoneLabel').textContent = functional ? 'Rag zone em' : 'Rag depth em';
   $('zoneAuto').textContent = functional ? 'Rag zone from column width' : 'Rag depth from column width';
@@ -1309,10 +1326,12 @@ function tick(): void {
     const key = JSON.stringify(settings);
     // Letting go of a slider sends its last value again: no second "Flatter: Adjust" step (audit 2026-12-04).
     if (key === state.written) return;
-    // Keep phrases together is part of what Preview measures (the phrase costs): measure again (audit 2026-12-04).
-    if (state.written && JSON.parse(state.written).sense !== settings.sense) {
+    // Keep phrases together is part of what Preview measures (the phrase costs): measure again (audit 2026-12-04). So
+    // are the letters on each side of a hyphen and the emergency rule (the hyphenation points, ADR-080).
+    const was = state.written ? (JSON.parse(state.written) as ApplySettings) : undefined;
+    if (was && (was.sense !== settings.sense || was.minBefore !== settings.minBefore || was.minAfter !== settings.minAfter || was.emergencyHyphens !== settings.emergencyHyphens)) {
       state.live = undefined;
-      apply('phrases setting changed');
+      apply('phrases or hyphenation setting changed');
       return;
     }
     const t0 = Date.now();
@@ -1992,11 +2011,18 @@ function diagnosticsText(): string {
 }
 
 /** Open one of the panel's dialogs (flyout menu or dev channel); a dialog already open stays as it is. */
+/**
+ * Window sizes for the dialogs (2026-12-09): InDesign does not size a dialog's window by its content, so the
+ * hyphenation settings were cut off at the bottom. UXP's own call takes the size and lets the window be made taller.
+ */
+const DIALOG_SIZES: Record<string, { width: number; height: number }> = { hyphDialog: { width: 310, height: 500 } };
+
 function openDialog(id: string, what: string): void {
-  const d = $(id) as unknown as { open?: boolean; showModal?: () => unknown; show?: () => unknown };
+  const d = $(id) as unknown as { open?: boolean; showModal?: () => unknown; show?: () => unknown; uxpShowModal?: (o: unknown) => unknown };
   if (d.open) return;
   try {
-    const r = d.showModal ? d.showModal() : d.show?.();
+    const size = DIALOG_SIZES[id];
+    const r = size && d.uxpShowModal ? d.uxpShowModal({ resize: 'vertical', size }) : d.showModal ? d.showModal() : d.show?.();
     Promise.resolve(r).catch(() => {});
   } catch (e) {
     diag.add('error', `${what} dialog: ${String((e as Error)?.message ?? e)}`);
@@ -2078,11 +2104,11 @@ function init(): void {
   // Sliders set the text when they are let go (2026-12-05); while one moves only its label follows. Setting the text on
   // every move kept the panel busy for most of a drag, and a release that arrived meanwhile could be lost: the slider
   // then stayed stuck as if still held (designer's 184-page document), and the next click only ended that drag.
-  for (const id of ['zone', 'band', 'maxHyph', 'senseBal', 'trackMax', 'wordMin', 'wordMax', 'glyphMax', 'edges']) {
+  for (const id of ['zone', 'band', 'maxHyph', 'minBefore', 'minAfter', 'senseBal', 'trackMax', 'wordMin', 'wordMax', 'glyphMax', 'edges']) {
     $(id).addEventListener('input', syncLabels);
     $(id).addEventListener('change', onInput);
   }
-  for (const id of ['phase', 'mode', 'hyphenation', 'sense', 'continuous', 'ruleRepeat', 'ruleDash']) $(id).addEventListener('change', onInput);
+  for (const id of ['phase', 'mode', 'hyphenation', 'sense', 'continuous', 'ruleRepeat', 'ruleDash', 'emergencyHyph']) $(id).addEventListener('change', onInput);
   $('zoneAuto').addEventListener('change', () => {
     syncLabels();
     onInput();
@@ -2214,7 +2240,20 @@ function init(): void {
           $('wordMax').value = 110;
         }
         if (cmd.dash !== undefined) $('ruleDash').checked = !!cmd.dash;
-        if (cmd.hyphDialog) openHyphenationSettings();
+        if (cmd.minBefore !== undefined) $('minBefore').value = Number(cmd.minBefore);
+        if (cmd.minAfter !== undefined) $('minAfter').value = Number(cmd.minAfter);
+        if (cmd.emergency !== undefined) $('emergencyHyph').checked = !!cmd.emergency;
+        if (cmd.hyphDialog) {
+          openHyphenationSettings();
+          // A modal dialog holds back the panel's idle work, the dev channel included: a test measures it and closes it
+          // again (2026-12-09: a dialog left open stalled the next dev command until the designer closed it).
+          if (cmd.peek) {
+            setTimeout(() => {
+              devDialogLayout = { dialog: box('hyphDialog'), emergency: box('emergencyHyph'), dash: box('ruleDash'), done: box('hyphClose') };
+              ($('hyphDialog') as unknown as { close: () => void }).close();
+            }, 800);
+          }
+        }
         if (cmd.aboutDialog) openAbout();
         if (cmd.save) {
           $('presetName').value = String(cmd.save);
@@ -2234,6 +2273,7 @@ function init(): void {
         syncLabels();
         const menu = Array.from($('presetMenu').querySelectorAll('sp-menu-item') as ArrayLike<Any>).map((i) => String(i.textContent));
         return {
+          ...(devDialogLayout ? { dialogLayout: devDialogLayout } : {}),
           settings: settingsFromUI(),
           zoneLabel: String($('zoneLabel').textContent),
           em: state.em,

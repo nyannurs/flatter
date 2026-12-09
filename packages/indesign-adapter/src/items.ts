@@ -10,7 +10,7 @@ export interface PointSource {
    * Hyphenation points of a bare word (letters only), already merged with InDesign's (see mergePoints). `at` is the
    * word's first character in the paragraph, so words in another language can be told apart.
    */
-  (word: string, at: number): { index: number; quality: HyphenClass }[];
+  (word: string, at: number): { index: number; quality: HyphenClass; emergency?: boolean }[];
 }
 
 export interface BuildFromMeasuredOptions {
@@ -146,7 +146,7 @@ export function itemsFromMeasured(chars: readonly string[], advances: readonly n
         if (/^\p{L}+$/u.test(core)) {
           for (const p of opts.points(core, start + lead)) {
             const k = at(p.index);
-            if (k !== undefined) cuts.set(lead + k, { type: 'penalty', width: opts.hyphenWidth, flagged: true, quality: p.quality });
+            if (k !== undefined) cuts.set(lead + k, { type: 'penalty', width: opts.hyphenWidth, flagged: true, quality: p.quality, ...(p.emergency ? { emergency: true } : {}) });
           }
         }
       }

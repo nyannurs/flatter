@@ -51,6 +51,7 @@ export type ViolationKind =
   | 'penultimate-hyphen'
   | 'hyphen-budget'
   | 'class-c-hyphen'
+  | 'emergency-hyphen'
   | 'sense'
   | 'same-start'
   | 'same-end'

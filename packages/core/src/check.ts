@@ -96,6 +96,10 @@ export function checkPlan(lines: readonly PlannedLine[], items: readonly Item[],
     }
     if (line.hyphenClass) {
       hyphens++;
+      const pen = items[line.breakAt];
+      if (pen?.type === 'penalty' && pen.emergency) {
+        out.push({ kind: 'emergency-hyphen', severity: 'info', line: i, message: 'One letter fewer before the hyphen than set: the emergency rule, because the rhythm needed it.' });
+      }
       if (line.hyphenClass === 'X') {
         out.push({ kind: 'class-c-hyphen', severity: 'error', line: i, message: 'Vetoed hyphenation point used. This is a bug.' });
       } else if (line.hyphenClass === 'C') {

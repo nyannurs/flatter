@@ -93,3 +93,35 @@ describe('Hyphens in a row in Soft mode (ADR-077)', () => {
     expect(soft).toBeGreaterThan(50);
   });
 });
+
+describe("Forssman's emergency rule (ADR-080)", () => {
+  // Points with fewer than four letters before them are emergency divisions.
+  const hyph = (word: string) => every3('A')(word).map((p) => (p.index < 4 ? { ...p, emergency: true } : p));
+  const withEmergency = buildParagraph(`${GERMAN_SAMPLE} ${GERMAN_SAMPLE}`, { measure: mono, hyphenate: hyph });
+  const without = buildParagraph(`${GERMAN_SAMPLE} ${GERMAN_SAMPLE}`, { measure: mono, hyphenate: (w) => hyph(w).filter((p) => !p.emergency) });
+  it('uses an emergency division only when the strict rhythm needs it, and says so', () => {
+    let used = 0;
+    let rescued = 0;
+    for (let measure = 150; measure <= 330; measure += 6) {
+      const settings = { measure, flatterzone: measure / 6, band: 12 };
+      const a = solveParagraph(withEmergency, settings);
+      const b = solveParagraph(without, settings);
+      const emergencies = a.lines.filter((l) => {
+        const it = withEmergency[l.breakAt];
+        return it?.type === 'penalty' && it.emergency;
+      });
+      expect(a.violations.filter((v) => v.kind === 'emergency-hyphen').length).toBe(emergencies.length);
+      if (emergencies.length) {
+        used++;
+        // Only where the paragraph could not stay strict without them (in either phase).
+        expect(b.solvedAs, `measure ${measure}`).toBe('soft');
+        if (a.solvedAs === 'strict') rescued++;
+      } else if (b.solvedAs === 'strict') {
+        // Not needed: the plan is the one without emergency divisions.
+        expect(a.lines.map((l) => l.breakAt)).toEqual(b.lines.map((l) => l.breakAt));
+      }
+    }
+    expect(used).toBeGreaterThan(0);
+    expect(rescued).toBeGreaterThan(0);
+  });
+});

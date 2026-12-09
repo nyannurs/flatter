@@ -1,7 +1,7 @@
 export { itemsFromMeasured, mergePoints, type MeasuredParagraph, type BuildFromMeasuredOptions, type PointSource } from './items.ts';
 export { textArea, type Indents, type LineSlot } from './geometry.ts';
 export { REQUIRED_SETTINGS, indesignNames, checkParagraph, checkStory, keepsAlignment, ragOnLeft, type RequiredSetting, type SettingIssue, type SettingValue } from './settings.ts';
-export { compatibilityAlarms, steeringFailed, FlatterSession, hyphenLanguage, knownHyphenLanguage, spaceWidthOf, zoneAndBand, autoZone, ZONE_MAX_SHARE, BAND_MAX_SHARE, type ApplySettings, type ApplyResult, type ParagraphResult } from './apply.ts';
+export { compatibilityAlarms, steeringFailed, FlatterSession, hyphenLanguage, knownHyphenLanguage, spaceWidthOf, zoneAndBand, autoZone, hyphenLimits, ZONE_MAX_SHARE, BAND_MAX_SHARE, type ApplySettings, type ApplyResult, type ParagraphResult } from './apply.ts';
 export type { Port, ParagraphData, ReadLine, TrackingSpan } from './port.ts';
 export { paragraphPrint, alignPrints, remapByParagraph, paragraphAt, pairEdited, ownedScope, changedParagraphs, type OwnedRecord } from './paragraph-match.ts';
 export { bakeChunks, insertedLength, type BakeChunks, type BreakWrite, type TrackingWrite } from './bake-chunks.ts';

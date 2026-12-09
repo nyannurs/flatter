@@ -5,7 +5,9 @@
 <style>
   /* Text uses Spectrum elements (sp-heading, sp-body, sp-detail), which follow InDesign's theme. */
   html, body { height: 100%; margin: 0; }
-  #scroll { height: 100%; overflow-y: auto; overflow-x: hidden; box-sizing: border-box; padding: 10px 12px 24px; }
+  /* Right padding wide enough for InDesign's scrollbar, which is drawn inside the panel (designer's screenshot
+     2026-12-09: slider values touched it). */
+  #scroll { height: 100%; overflow-y: auto; overflow-x: hidden; box-sizing: border-box; padding: 10px 22px 24px 12px; }
   /* Everything wraps inside the panel. */
   sp-body, sp-detail, sp-heading, sp-label, div { white-space: normal; overflow-wrap: anywhere; }
   sp-heading { margin: 0 0 2px; }
@@ -28,6 +30,10 @@
   .about-body .about-name { font-size: 26px; font-style: italic; font-weight: 400; margin: 0 0 10px; }
   .about-body .about-by { margin: 0 0 18px; }
   .dialog-body { width: 280px; padding: 12px 14px 8px; }
+  /* InDesign gives a dialog window its own size (designer's screenshots 2026-12-09: the last controls and Done were cut
+     off, CSS height does not reach the window): openDialog asks for the size, the window can be made taller, and the
+     content scrolls if it still does not fit. */
+  #hyphDialog .dialog-body { max-height: 100vh; overflow-y: auto; }
   .dialog-body sp-detail { margin-bottom: 6px; }
   .actions { display: flex; flex-direction: row; flex-wrap: wrap; margin-top: 12px; }
   .actions > * { margin: 0 6px 6px 0; }
@@ -201,6 +207,14 @@
         </sp-menu>
       </sp-picker>
       <sp-slider id="maxHyph" min="1" max="3" step="1" value="2" show-value="true"><sp-label slot="label">Hyphens in a row</sp-label></sp-slider>
+      <!-- ADR-080: letters on each side of a hyphen (Detailtypografie: 4 and 4 in Flattersatz, 3 before as the emergency
+           rule). Never below the hard floors 2 and 3. -->
+      <sp-label class="caption">Letters at a hyphen</sp-label>
+      <div class="row">
+        <sp-slider id="minBefore" min="2" max="5" step="1" value="3" show-value="true"><sp-label slot="label">Before</sp-label></sp-slider>
+        <sp-slider id="minAfter" min="3" max="5" step="1" value="4" show-value="true"><sp-label slot="label">After</sp-label></sp-slider>
+      </div>
+      <sp-checkbox id="emergencyHyph" checked>One fewer before if needed</sp-checkbox>
       <sp-checkbox id="sense" checked>Keep phrases together</sp-checkbox>
       <sp-slider id="senseBal" min="0" max="100" step="5" value="50"><sp-label slot="label">Shape ↔ Sense</sp-label></sp-slider>
       <sp-checkbox id="ruleRepeat" checked>No repeated first words</sp-checkbox>
