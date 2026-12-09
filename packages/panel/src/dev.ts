@@ -22,6 +22,8 @@
  *                                                      the panel's settings, labels and Flatter styles; optional actions
  *   { "cmd": "preview", "ticks": 10 }                  Preview with fixed breaks, then slider ticks
  *   { "cmd": "typing", "whole": false, "quiet": false } live typing after Preview (whole: after Apply to whole story)
+ *   { "cmd": "audit" }                                 the audit fixes of 2026-12-09: Cmd+Z mid-typing, Details after
+ *                                                      Apply, the edges slider after a breaks-only style, auto depth
  */
 import { benchLog, DomPort, keptBenchState, removeFlatter } from '@flatter/indesign-adapter';
 import { idleLoop } from './idle.ts';
@@ -109,6 +111,7 @@ export function startDevChannel(hooks?: DevHooks): void {
       else if (cmd.cmd === 'ui' && hooks) result = hooks.ui(cmd);
       else if (cmd.cmd === 'preview' && hooks) result = await previewTest(hooks, Number(cmd.ticks ?? 10));
       else if (cmd.cmd === 'typing' && hooks) result = await typingTest(hooks, !!cmd.whole, !!cmd.quiet);
+      else if (cmd.cmd === 'audit' && hooks) result = await auditTest(hooks);
       else result = { error: `unknown command ${cmd.cmd}` };
     } catch (e) {
       result = { error: String(e), stack: String((e as Error)?.stack ?? '') };
@@ -354,5 +357,108 @@ async function typingTest(hooks: DevHooks, whole: boolean, quiet = false): Promi
     doc.close(id.SaveOptions.NO);
     step('closed');
     trace.on = false;
+  }
+}
+
+/**
+ * The panel fixes of the audit of 2026-12-09, in the loaded panel (hidden throwaway document):
+ *  undo     typing in ¶1, then ¶3, Cmd+Z takes back part of ¶3: leaving the story still re-sets both (it re-set nothing).
+ *  details  Preview, Apply to whole story, then Details: the status stays, no old report appears.
+ *  edges    a Flatter style saved with every limit at zero no longer moves Calm ↔ Exact to Exact.
+ *  depth    Rag depth from column width: on, the slider shows a sixth of the measure in em.
+ */
+async function auditTest(hooks: DevHooks): Promise<unknown> {
+  const id = require('indesign');
+  const doc = id.app.documents.add(false);
+  const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const idle = async () => {
+    for (let k = 0; k < 600 && (hooks.busy() || hooks.jobRunning()); k++) await wait(50);
+    await wait(150);
+  };
+  const resetAfter = async (count: number) => {
+    for (let k = 0; k < 160 && hooks.watchInfo().log.length <= count; k++) await wait(50);
+    await idle();
+  };
+  // Lines InDesign broke on its own (not at one of Flatter's fixed breaks): a paragraph left without its breaks has them.
+  const loose = (story: Any, p: number) => Array.from(story.paragraphs.item(p).lines.everyItem().contents as Any[]).map(String).filter((c) => !/[\r\n]$/.test(c)).length;
+  const typeAt = async (story: Any, at: number, word: string) => {
+    // A click at the new place first: the cursor moves there.
+    hooks.typed(at);
+    await wait(60);
+    for (const ch of Array.from(word)) {
+      at = hooks.watchInfo().cursor ?? at;
+      story.insertionPoints.item(at).contents = ch;
+      at++;
+      hooks.typed(at);
+      await wait(60);
+    }
+  };
+  try {
+    doc.viewPreferences.properties = { horizontalMeasurementUnits: id.MeasurementUnits.POINTS, verticalMeasurementUnits: id.MeasurementUnits.POINTS };
+    const frame = doc.pages.item(0).textFrames.add({ geometricBounds: [40, 40, 760, 300] });
+    frame.contents = [...TEXT, ...TEXT].join('\r');
+    const story = frame.parentStory;
+    story.texts.item(0).properties = { appliedFont: 'Minion Pro\tRegular', pointSize: 10, leading: 13, appliedLanguage: 'German: 2006 Reform' };
+    hooks.setTarget(story);
+    hooks.typed(undefined);
+
+    // depth: the checkbox's slider value for this frame (260 pt measure at 10 pt: 4.3 em).
+    const auto = hooks.ui({ zoneAuto: true }) as Any;
+    const depth = { zoneAuto: auto.settings.zoneAuto === true, zoneEm: auto.settings.zoneEm, measure: auto.em?.measure, size: auto.em?.size };
+    const depthOk = depth.zoneAuto && depth.measure > 0 && Math.abs(depth.zoneEm - Math.round((depth.measure / 6 / depth.size) * 10) / 10) < 0.051;
+
+    // undo
+    hooks.apply();
+    await idle();
+    // As the typing test: the watcher takes the story up after Preview before the first key.
+    await wait(1400);
+    const base = hooks.watchInfo().log.length;
+    // Pauses as a person makes them: the watcher looks about every second or two (ADR-056).
+    await typeAt(story, Number(story.paragraphs.item(1).index) + 90, 'Satz ');
+    await wait(2500);
+    await typeAt(story, Number(story.paragraphs.item(3).index) + 60, 'Wort ');
+    await wait(2500);
+    const undoName = String(doc.undoName);
+    doc.undo();
+    await wait(1500);
+    const whileInStory = hooks.watchInfo().log.length - base;
+    hooks.typed(undefined);
+    await resetAfter(base);
+    const resets = hooks.watchInfo().log.slice(base);
+    const clean = (p: number) => String(story.paragraphs.item(p).contents).replace(/[\n-]/g, '');
+    const undo = { undoName, whileInStory, resets: resets.map((r) => r.paragraphs), loose1: loose(story, 1), loose3: loose(story, 3), typed1: clean(1).includes('Satz '), typed3: clean(3).includes('Wort') };
+    const undoOk = whileInStory === 0 && resets.length === 1 && undo.loose1 === 0 && undo.loose3 === 0 && undo.typed1 && undo.typed3;
+
+    // details
+    hooks.apply();
+    await idle();
+    hooks.applyWhole();
+    await wait(300);
+    await idle();
+    const before = hooks.tickInfo();
+    hooks.click('detailsToggle');
+    await wait(200);
+    const after = hooks.tickInfo();
+    hooks.click('detailsToggle');
+    const details = { before: before.status, after: after.status, report: after.report.length };
+    const detailsOk = /frozen/.test(before.status) && after.status === before.status && after.report === '';
+
+    // edges
+    hooks.ui({ tracking: false, save: 'audit-breaks-only' });
+    hooks.ui({ tracking: true, edges: 0 });
+    hooks.ui({ load: 'audit-breaks-only' });
+    await idle();
+    const back = hooks.ui({ tracking: true }) as Any;
+    hooks.ui({ load: 'audit-breaks-only', delete: true });
+    await idle();
+    const edges = { exactEdges: back.settings.exactEdges };
+    const edgesOk = edges.exactEdges === 0;
+
+    removeFlatter(story);
+    return { pass: depthOk && undoOk && detailsOk && edgesOk, depthOk, depth, undoOk, undo, detailsOk, details, edgesOk, edges };
+  } finally {
+    hooks.typed(undefined);
+    hooks.setTarget(undefined);
+    doc.close(id.SaveOptions.NO);
   }
 }

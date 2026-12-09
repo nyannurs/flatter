@@ -420,13 +420,23 @@ function unbakeScope(story: Any, scope: { from: number; to: number }, state: Sto
     if (!para.isValid) break;
     let t = state?.tracking?.[String(p)];
     let v = state?.scale?.[String(p)];
-    // The paragraph's last character is never tracked or scaled by Flatter (its last line is exempt): a value there
-    // other than the record is the designer's own, set for the whole paragraph after Flatter recorded the base. It
-    // becomes the new base instead of being overwritten (audit 2026-12-09).
+    // The designer's own tracking or scale, set for the whole paragraph after Flatter recorded its base, becomes the
+    // new base instead of being overwritten (audit 2026-12-09; see ownValue).
     if (t !== undefined || v !== undefined) {
-      const last = para.characters.lastItem();
-      if (t !== undefined) t = adoptBase(state!, 'tracking', p, Number(last.tracking));
-      if (v !== undefined) v = adoptBase(state!, 'scale', p, Number(last.horizontalScale));
+      const ranges = para.textStyleRanges.everyItem();
+      const near = (attribute: string) => [p - 1, p + 1].flatMap((q) => {
+        const other = story.paragraphs.item(q);
+        return q >= 0 && other.isValid ? asArray(other.textStyleRanges.everyItem()[attribute]).map(Number) : [];
+      });
+      const length = Number(para.characters.length);
+      if (t !== undefined) {
+        const own = asArray(ranges.tracking).map(Number);
+        t = adoptBase(state!, 'tracking', p, ownValue(own, length, single(own) !== t ? near('tracking') : []));
+      }
+      if (v !== undefined) {
+        const own = asArray(ranges.horizontalScale).map(Number);
+        v = adoptBase(state!, 'scale', p, ownValue(own, length, single(own) !== v ? near('horizontalScale') : []));
+      }
     }
     if (t !== undefined) para.texts.item(0).tracking = t;
     if (v !== undefined) para.texts.item(0).horizontalScale = v;
@@ -691,6 +701,10 @@ export function previewUpdate(live: PreviewSession, settings: ApplySettings, fir
     const tUnbake = Date.now();
     const timings: Record<string, number> = { enter: tUnbake - t0 };
     unbakeScope(live.story, live.scope, live.state, timings, false);
+    // The unbake may have taken the designer's own tracking or scale as a paragraph's new base (adoptBase): the
+    // session's port writes from the record, not from what it remembered (audit 2026-12-09).
+    if (live.state.tracking) Object.assign(live.port.baseTracking, live.state.tracking);
+    if (live.state.scale) Object.assign(live.port.baseScale, live.state.scale);
     timings.unbake = Date.now() - tUnbake;
     const r = bakePreview(live, settings, timings, true, true);
     tEnd = Date.now();
@@ -1176,6 +1190,24 @@ function unfreezeInPlace(story: Any, given?: StoryState): number {
   return removed;
 }
 
+/** The one value all of these share, or NaN. */
+function single(values: readonly number[]): number {
+  return values.length && values.every((x) => Math.abs(x - values[0]!) < 0.005) ? values[0]! : NaN;
+}
+
+/**
+ * A paragraph's tracking or scale set by the designer, or NaN. A paragraph Flatter tracked or scaled has several values,
+ * or its base alone; the designer's Character panel gives the whole paragraph one value. Text typed or pasted takes the
+ * value of the character next to it, so a paragraph made of typed text also has one value, but that value is still
+ * in the paragraph before or after it (i61: a Return at a paragraph start, two pasted paragraphs): not the designer's.
+ * An empty paragraph says nothing either.
+ */
+function ownValue(values: readonly number[], length: number, neighbours: readonly number[]): number {
+  const one = single(values);
+  if (!(one === one) || length < 2) return NaN;
+  return neighbours.some((x) => Math.abs(x - one) < 0.005) ? NaN : one;
+}
+
 /** The record's base, or the paragraph's current value when the designer changed it since (see unbakeScope). */
 function adoptBase(state: StoryState, kind: 'tracking' | 'scale', p: number, current: number): number {
   const record = state[kind]!;
@@ -1186,7 +1218,8 @@ function adoptBase(state: StoryState, kind: 'tracking' | 'scale', p: number, cur
 
 /**
  * Each recorded paragraph's tracking and scale back to its base, after taking the designer's own whole-paragraph
- * changes as the new bases (audit 2026-12-09). The story's style ranges are read once, not every paragraph.
+ * changes (one value for the whole paragraph, other than the record) as the new bases (audit 2026-12-09). The story's
+ * style ranges are read once, not every paragraph.
  */
 function restoreBases(story: Any, state: StoryState): void {
   const kinds = (['tracking', 'scale'] as const).filter((k) => state[k] && Object.keys(state[k]!).length);
@@ -1200,16 +1233,29 @@ function restoreBases(story: Any, state: StoryState): void {
         const values = asArray(kind === 'tracking' ? ranges.tracking : ranges.horizontalScale).map(Number);
         for (const key of Object.keys(state[kind]!)) {
           const p = Number(key);
-          if (!(p >= 0 && p < starts.length)) continue;
-          const last = (starts[p + 1] ?? length) - 1;
+          if (!(p >= 0 && p < starts.length) || !index.length) continue;
+          const start = starts[p]!;
+          const end = starts[p + 1] ?? length;
           let lo = 0;
           let hi = index.length - 1;
           while (lo < hi) {
             const mid = (lo + hi + 1) >> 1;
-            if (index[mid]! <= last) lo = mid;
+            if (index[mid]! <= start) lo = mid;
             else hi = mid - 1;
           }
-          if (index.length) adoptBase(state, kind, p, values[lo]!);
+          const own: number[] = [];
+          let r = lo;
+          for (; r < index.length && index[r]! < end; r++) own.push(values[r]!);
+          // The neighbours' values: the ranges of the paragraph before and after this one.
+          const near: number[] = [];
+          // A range that runs on over the paragraph's start or end: the neighbour shares its value.
+          if (index[lo]! < start) near.push(values[lo]!);
+          if (r > lo && (r < index.length ? index[r]! > end : end < length)) near.push(values[r - 1]!);
+          const before = starts[p - 1];
+          for (let q = lo - 1; q >= 0 && before !== undefined && index[q + 1]! > before; q--) near.push(values[q]!);
+          const after = starts[p + 2] ?? length;
+          for (let q = r; q < index.length && index[q]! < after; q++) near.push(values[q]!);
+          adoptBase(state, kind, p, ownValue(own, end - start, near));
         }
       }
     } catch {
