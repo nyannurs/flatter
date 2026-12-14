@@ -8,7 +8,7 @@ Flatter is an InDesign plugin for ragged text (Flattersatz). It sets a strict lo
 
 ### [⬇ Download Flatter](https://github.com/nyannurs/flatter/releases/latest/download/Flatter.ccx)
 
-Version 1.0.5 · tested on macOS English InDesign 2027 · 1.0.3 confirmed working on Windows
+Version 1.0.6 · InDesign 2024 or newer · Mac and Windows
 
 ## AI Disclaimer
 
@@ -18,7 +18,7 @@ This plugin was built by iterating with Claude Code. I did not write a single li
 
 ## Install
 
-You need **InDesign 2027** and the **Creative Cloud app**, signed in.
+You need **InDesign 2024 or newer** and the **Creative Cloud app**, signed in.
 
 1. Open InDesign once, then quit it.
 2. Double-click the downloaded `Flatter.ccx`. The Creative Cloud app opens.
@@ -69,7 +69,7 @@ Both work after saving, reopening or editing the document.
 
 **Nothing happens when I double-click the file.** Install the [Creative Cloud app](https://www.adobe.com/creativecloud/desktop-app.html), sign in, open InDesign once, try again.
 
-**Creative Cloud says the installation failed.** Check that you have InDesign 2027. Otherwise click **Details**, copy the text and [send it to me](https://github.com/nyannurs/flatter/issues/new).
+**Creative Cloud says the installation failed.** Check that you have InDesign 2024 or newer. Otherwise click **Details**, copy the text and [send it to me](https://github.com/nyannurs/flatter/issues/new).
 
 **I can't find Flatter.** Quit InDesign completely, reopen it, look under **Plug-Ins → Flatter**.
 
@@ -90,7 +90,7 @@ Creative Cloud app → **Manage Plugins** → Flatter → **•••** → **Un
 ## Good to know
 
 - Handles left- and right-aligned text, text wrap, indents, drop caps, automatic bullets and numbering, columns, threaded frames and InDesign's special characters.
-- Tested on Mac with English InDesign 2027 and confirmed working on Windows. InDesign 2026 and other InDesign languages are untested.
+- Developed and tested on a Mac with English InDesign 2027. Also runs on InDesign 2024 and 2026, in German InDesign and on Windows.
 - Not on the Adobe Marketplace yet, which is why Creative Cloud warns you at install.
 - Once a day Flatter asks GitHub for a newer version and shows **New version available** under its name. It sends nothing else and installs nothing by itself.
 - Bugs and ideas: [open an issue](https://github.com/nyannurs/flatter/issues/new).
