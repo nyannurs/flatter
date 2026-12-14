@@ -1,5 +1,7 @@
 // Builds the release panel and packages it as an installable .ccx (a zip with manifest.json at its root).
 //   npm run package      → dist/Flatter-<version>.ccx, and the same file as dist/Flatter.ccx
+//   npm run package -- --prerelease   → only dist/Flatter-<version>.ccx, for a GitHub pre-release: the README keeps naming
+//                          the main release, and Flatter.ccx (the README's "latest" link) is not touched.
 // Upload both to the GitHub release: Flatter.ccx gives the README one download link that always gets the newest version
 // (https://github.com/nyannurs/flatter/releases/latest/download/Flatter.ccx).
 // Install by double-clicking the .ccx (Creative Cloud asks to confirm), or with Adobe's installer:
@@ -20,8 +22,9 @@ if (existsSync(out) && !process.argv.includes('--force')) {
   process.exit(1);
 }
 
+const prerelease = process.argv.includes('--prerelease');
 // The README's version line is typed by hand: a release whose README still names the old version is refused.
-if (!readFileSync(resolve(root, 'README.md'), 'utf8').includes(`Version ${manifest.version} `)) {
+if (!prerelease && !readFileSync(resolve(root, 'README.md'), 'utf8').includes(`Version ${manifest.version} `)) {
   console.error(`README.md does not say "Version ${manifest.version}": update its version line first.`);
   process.exit(1);
 }
@@ -37,5 +40,9 @@ cpSync(resolve(root, 'packages/panel/licenses/THIRD-PARTY-LICENSES.txt'), resolv
 execFileSync(process.execPath, [resolve(root, 'packages/panel/build.mjs'), '--out', resolve(stage, 'index.js')], { stdio: 'inherit' });
 rmSync(out, { force: true });
 execFileSync('zip', ['-r', '-X', '-q', out, '.'], { cwd: stage, stdio: 'inherit' });
-cpSync(out, resolve(root, 'dist/Flatter.ccx'));
-console.log(`packaged ${out} (and dist/Flatter.ccx)`);
+if (prerelease) {
+  console.log(`packaged ${out} (pre-release: dist/Flatter.ccx left as it is)`);
+} else {
+  cpSync(out, resolve(root, 'dist/Flatter.ccx'));
+  console.log(`packaged ${out} (and dist/Flatter.ccx)`);
+}
