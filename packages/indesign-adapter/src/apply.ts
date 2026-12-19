@@ -3,7 +3,7 @@
  * widths, columns). What the plan writes into the text (fixed breaks, tracking, scale) comes from bakeList; dom.ts
  * writes it and reads the lines back.
  */
-import { defaultFlatterzone, estimateCharsPerLine, NARROW_COLUMN_CHARS, opposite, solveParagraph, type FlatterSettings, type HyphenClass, type Item, type Plan, type Role } from '@flatter/core';
+import { defaultFlatterzone, estimateCharsPerLine, opposite, solveParagraph, type FlatterSettings, type HyphenClass, type Item, type Plan, type Role } from '@flatter/core';
 import { createHyphenator, createSenseRule, type Hyphenator, type HyphenLanguage } from '@flatter/hyphenation';
 import { textArea, type LineSlot } from './geometry.ts';
 import { itemsFromMeasured, mergePoints, type MeasuredParagraph } from './items.ts';
@@ -17,10 +17,7 @@ export interface ApplySettings extends Omit<FlatterSettings, 'measure' | 'langua
    * flatterzone. Never more than ZONE_MAX_SHARE of the measure.
    */
   zoneEm?: number;
-  /**
-   * Rag depth from each paragraph's column width (ADR-078, the panel's default since 2026-12-09): a sixth of the measure, a
-   * seventh in a narrow column. Overrides zoneEm, zoneShare and flatterzone.
-   */
+  /** Stored by 1.0.5–1.0.6 (rag depth from the column width, ADR-078, removed 2026-12-19): ignored, zoneEm holds. */
   zoneAuto?: boolean;
   /** Band in ems of each paragraph's type size (panel slider "Line-end range"). Overrides bandShare and band. */
   bandEm?: number;
@@ -491,14 +488,6 @@ export function hyphenLimits(settings: Pick<ApplySettings, 'minBefore' | 'minAft
   return { before, after, floor, minWord: Math.max(6, floor + after) };
 }
 
-/**
- * The automatic rag depth (ADR-078): W/6, W/7 below NARROW_COLUMN_CHARS characters per line. Inside the 12–20 % of the
- * measure Wermuth found in good Flattersatz (plan §2A), and never Rauhsatz (below W/10).
- */
-export function autoZone(measure: number, charsPerLine?: number): number {
-  return measure / (charsPerLine !== undefined && charsPerLine < NARROW_COLUMN_CHARS ? 7 : 6);
-}
-
 /** Deepest rag zone as a share of the measure: an em setting made for a wide column stays usable in a narrow one. */
 export const ZONE_MAX_SHARE = 0.4;
 /** Widest band as a share of the zone: a band as wide as the zone leaves no rhythm. */
@@ -512,13 +501,12 @@ export const BAND_MAX_SHARE = 0.9;
  */
 export function zoneAndBand(settings: ApplySettings, measure: number, size: number, charsPerLine?: number): { flatterzone?: number; band?: number } {
   let flatterzone = settings.flatterzone;
-  if (settings.zoneAuto) flatterzone = autoZone(measure, charsPerLine);
-  else if (settings.zoneEm !== undefined && size > 0) flatterzone = Math.min(settings.zoneEm * size, ZONE_MAX_SHARE * measure);
+  if (settings.zoneEm !== undefined && size > 0) flatterzone = Math.min(settings.zoneEm * size, ZONE_MAX_SHARE * measure);
   else if (settings.zoneShare !== undefined) flatterzone = settings.zoneShare * measure;
   let band = settings.band;
   if (settings.bandEm !== undefined && size > 0) band = settings.bandEm * size;
   else if (settings.bandShare !== undefined && flatterzone !== undefined) band = settings.bandShare * flatterzone;
-  if (band !== undefined && (settings.zoneAuto || settings.zoneEm !== undefined || settings.bandEm !== undefined)) band = Math.min(band, BAND_MAX_SHARE * (flatterzone ?? defaultFlatterzone(measure, charsPerLine)));
+  if (band !== undefined && (settings.zoneEm !== undefined || settings.bandEm !== undefined)) band = Math.min(band, BAND_MAX_SHARE * (flatterzone ?? defaultFlatterzone(measure, charsPerLine)));
   return { ...(flatterzone !== undefined ? { flatterzone } : {}), ...(band !== undefined ? { band } : {}) };
 }
 

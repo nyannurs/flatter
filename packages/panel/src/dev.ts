@@ -463,11 +463,6 @@ async function auditTest(hooks: DevHooks): Promise<unknown> {
     hooks.setTarget(story);
     hooks.typed(undefined);
 
-    // depth: the checkbox's slider value for this frame (260 pt measure at 10 pt: 4.3 em).
-    const auto = hooks.ui({ zoneAuto: true }) as Any;
-    const depth = { zoneAuto: auto.settings.zoneAuto === true, zoneEm: auto.settings.zoneEm, measure: auto.em?.measure, size: auto.em?.size };
-    const depthOk = depth.zoneAuto && depth.measure > 0 && Math.abs(depth.zoneEm - Math.round((depth.measure / 6 / depth.size) * 10) / 10) < 0.051;
-
     // undo
     hooks.apply();
     await idle();
@@ -536,9 +531,9 @@ async function auditTest(hooks: DevHooks): Promise<unknown> {
     }
     const letters = { action, hyphens: sides.length, minBefore: Math.min(99, ...sides.map((x) => x[0])), minAfter: Math.min(99, ...sides.map((x) => x[1])) };
     const lettersOk = /hyphenation setting changed/.test(String(action)) && letters.minBefore >= 5 && letters.minAfter >= 5;
-    hooks.ui({ minBefore: 3, minAfter: 4, emergency: true, zoneAuto: true });
+    hooks.ui({ minBefore: 3, minAfter: 4, emergency: true });
     removeFlatter(story);
-    return { pass: depthOk && undoOk && detailsOk && edgesOk && lettersOk, depthOk, depth, undoOk, undo, detailsOk, details, edgesOk, edges, lettersOk, letters };
+    return { pass: undoOk && detailsOk && edgesOk && lettersOk, undoOk, undo, detailsOk, details, edgesOk, edges, lettersOk, letters };
   } finally {
     hooks.typed(undefined);
     hooks.setTarget(undefined);
