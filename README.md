@@ -1,12 +1,8 @@
-# Flatter
-
-<img src=".github/panel.png" alt="The Flatter panel in InDesign" width="260" align="right">
+<img src=".github/banner.png" alt="Flatter" width="100%">
 
 **Beautiful ragged text in InDesign.**
 
 Flatter is an InDesign plugin for ragged text (Flattersatz). It sets a strict long, short, long, short rhythm (**Aesthetic**) or a calm rag for reading (**Functional**), chooses every line break, hyphenates carefully, keeps phrases together and can put every line end exactly on its edge. You can keep editing afterwards: Flatter sets the paragraphs you typed in again. Left- and right-aligned text, German and English.
-
-### [⬇ Download Flatter](https://github.com/nyannurs/flatter/releases/latest/download/Flatter.ccx)
 
 Version 1.0.6 · InDesign 2024 or newer · Mac and Windows
 
@@ -20,10 +16,11 @@ This plugin was built by iterating with Claude Code. I did not write a single li
 
 You need **InDesign 2024 or newer** and the **Creative Cloud app**, signed in.
 
-1. Open InDesign once, then quit it.
-2. Double-click the downloaded `Flatter.ccx`. The Creative Cloud app opens.
-3. It says the plugin is not from the Adobe Marketplace. Click **Install**.
-4. Open InDesign. Flatter is under **Plug-Ins → Flatter**.
+1. Download the `.ccx` file from the [latest release](https://github.com/nyannurs/flatter/releases/latest).
+2. Open InDesign once, then quit it.
+3. Double-click the downloaded `.ccx` file. The Creative Cloud app opens.
+4. It says the plugin is not from the Adobe Marketplace. Click **Install**.
+5. Open InDesign. Flatter is under **Plug-Ins → Flatter**.
 
 To update, download the new version and double-click it again.
 
@@ -116,7 +113,7 @@ npm test                # unit, property and snapshot tests
 npm run typecheck       # every package
 npm run playground      # browser playground with the same solver
 npm run panel           # dev build "Flatter (dev)", runs beside the installed release
-npm run package         # release build → dist/Flatter-<version>.ccx and dist/Flatter.ccx
+npm run package         # release build → dist/Flatter-<version>.ccx
 ```
 
 | Folder | Contents |
