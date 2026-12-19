@@ -22,6 +22,8 @@
  *                                                      the panel's settings, labels and Flatter styles; optional actions
  *   { "cmd": "preview", "ticks": 10 }                  Preview with fixed breaks, then slider ticks
  *   { "cmd": "typing", "whole": false, "quiet": false } live typing after Preview (whole: after Apply to whole story)
+ *   { "cmd": "dialog" }                                a change in the modal hyphenation dialog is set when it closes, not
+ *                                                      while it is open (2026-12-17: "modal dialog or alert is active")
  *   { "cmd": "audit" }                                 the audit fixes of 2026-12-09: Cmd+Z mid-typing, Details after
  *                                                      Apply, the edges slider after a breaks-only style, auto depth
  */
@@ -112,6 +114,7 @@ export function startDevChannel(hooks?: DevHooks): void {
       else if (cmd.cmd === 'preview' && hooks) result = await previewTest(hooks, Number(cmd.ticks ?? 10));
       else if (cmd.cmd === 'typing' && hooks) result = await typingTest(hooks, !!cmd.whole, !!cmd.quiet);
       else if (cmd.cmd === 'audit' && hooks) result = await auditTest(hooks);
+      else if (cmd.cmd === 'dialog' && hooks) result = await dialogTest(hooks);
       else result = { error: `unknown command ${cmd.cmd}` };
     } catch (e) {
       result = { error: String(e), stack: String((e as Error)?.stack ?? '') };
@@ -120,6 +123,60 @@ export function startDevChannel(hooks?: DevHooks): void {
     }
     app.insertLabel('flatter-dev-result', JSON.stringify(result, null, 1));
   });
+}
+
+/**
+ * A change made in the modal hyphenation settings dialog (2026-12-17): the 1.0.5 panel set the story while the dialog
+ * was still open, and InDesign refused every DOM write ("Cannot handle the request because a modal dialog or alert is
+ * active": the compatibility alarm on the designer's huge story). Preview on a hidden throwaway story, open the
+ * dialog, change "No dash at line start" inside it, wait past the debounce with the dialog open (nothing may be set,
+ * no alarm), close it with Done: the change is set then. Hidden throwaway document.
+ */
+async function dialogTest(hooks: DevHooks): Promise<unknown> {
+  const id = require('indesign');
+  const doc = id.app.documents.add(false);
+  const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const idle = async () => {
+    for (let k = 0; k < 200 && hooks.busy(); k++) await wait(50);
+    await wait(150);
+  };
+  try {
+    doc.viewPreferences.properties = { horizontalMeasurementUnits: id.MeasurementUnits.POINTS, verticalMeasurementUnits: id.MeasurementUnits.POINTS };
+    const frame = doc.pages.item(0).textFrames.add({ geometricBounds: [40, 40, 760, 300] });
+    frame.contents = TEXT.join('\r');
+    const story = frame.parentStory;
+    story.texts.item(0).properties = { appliedFont: 'Minion Pro\tRegular', pointSize: 10, leading: 13, appliedLanguage: 'German: 2006 Reform' };
+    hooks.setTarget(story);
+    hooks.apply();
+    await idle();
+    const applied = hooks.result() as Any;
+    const alarmBefore = (hooks.alarmState() as Any).visible;
+    hooks.ui({ hyphDialog: true });
+    await wait(300);
+    const openBefore = dialogIsOpen();
+    // A change inside the dialog, as a click on the checkbox makes it: the tick's timer fires under the dialog.
+    hooks.toggle('ruleDash');
+    await wait(600);
+    const whileOpen = { action: (hooks.result() as Any)?.action, alarm: (hooks.alarmState() as Any).visible, status: hooks.tickInfo().status, open: dialogIsOpen() };
+    hooks.click('hyphClose');
+    await wait(200);
+    await idle();
+    const after = { action: (hooks.result() as Any)?.action, alarm: (hooks.alarmState() as Any).visible, status: hooks.tickInfo().status, open: dialogIsOpen(), asPlanned: (hooks.result() as Any)?.asPlanned };
+    const [done, planned] = String(after.asPlanned ?? '0/1').split('/').map(Number);
+    // The checkbox back as it was, with the dialog closed; then the story clean.
+    hooks.toggle('ruleDash');
+    await idle();
+    removeFlatter(story);
+    const pass = openBefore && !whileOpen.alarm && whileOpen.action === applied?.action && whileOpen.open && !after.open && !after.alarm && after.action === 'slider' && done === planned;
+    return { pass, applied: applied?.action, openBefore, whileOpen, after, alarmBefore };
+  } finally {
+    hooks.setTarget(undefined);
+    doc.close(id.SaveOptions.NO);
+  }
+}
+
+function dialogIsOpen(): boolean {
+  return !!(document.getElementById('hyphDialog') as unknown as { open?: boolean })?.open;
 }
 
 /**

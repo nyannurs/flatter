@@ -89,6 +89,8 @@ interface PanelState {
   busy: boolean;
   /** Input arrived while busy: run one more tick afterwards. */
   pending: boolean;
+  /** A control in a modal dialog changed: the tick runs when the dialog closes (2026-12-17). */
+  dialogTick?: boolean;
   /** Apply failed for this story: do not retry on every slider tick. */
   failed?: { storyId: string };
   storyId?: string;
@@ -164,6 +166,7 @@ function stopLive(): void {
   state.tickTimer = undefined;
   state.verifyTimer = undefined;
   state.pending = false;
+  state.dialogTick = false;
   state.dragging = false;
 }
 
@@ -1300,6 +1303,13 @@ function tick(): void {
   const story = workingStory();
   lap('story');
   if (!story) return;
+  // InDesign refuses every DOM write while one of the panel's dialogs is open ("Cannot handle the request because a
+  // modal dialog or alert is active", 1.0.5 on a huge story, 2026-12-17): a change made in the hyphenation settings
+  // dialog is set once the designer closes it.
+  if (dialogOpen()) {
+    state.dialogTick = true;
+    return;
+  }
   if (state.busy) {
     state.pending = true;
     return;
@@ -2017,13 +2027,30 @@ function diagnosticsText(): string {
  */
 const DIALOG_SIZES: Record<string, { width: number; height: number }> = { hyphDialog: { width: 310, height: 500 } };
 
+const DIALOG_IDS = ['hyphDialog', 'aboutDialog'];
+
+/** Whether one of the panel's modal dialogs is open: InDesign refuses DOM writes meanwhile. */
+function dialogOpen(): boolean {
+  return DIALOG_IDS.some((id) => !!($(id) as unknown as { open?: boolean }).open);
+}
+
+/** A dialog closed (its promise settled or its close event): a change made inside it is set now. */
+function dialogClosed(): void {
+  if (!state.dialogTick || dialogOpen()) return;
+  state.dialogTick = false;
+  diag.add('note', 'dialog closed: setting the change made in it');
+  scheduleTick();
+}
+
 function openDialog(id: string, what: string): void {
   const d = $(id) as unknown as { open?: boolean; showModal?: () => unknown; show?: () => unknown; uxpShowModal?: (o: unknown) => unknown };
   if (d.open) return;
   try {
     const size = DIALOG_SIZES[id];
     const r = size && d.uxpShowModal ? d.uxpShowModal({ resize: 'vertical', size }) : d.showModal ? d.showModal() : d.show?.();
-    Promise.resolve(r).catch(() => {});
+    // The promise settles when the dialog closes (Done, Esc, the window's close button); the close event is the second
+    // way to hear of it. Whichever comes first runs the waiting tick, the other finds nothing waiting.
+    Promise.resolve(r).then(dialogClosed, dialogClosed);
   } catch (e) {
     diag.add('error', `${what} dialog: ${String((e as Error)?.message ?? e)}`);
   }
@@ -2179,6 +2206,7 @@ function init(): void {
   $('diagnostics').addEventListener('click', copyDiagnostics);
   $('hyphClose').addEventListener('click', () => ($('hyphDialog') as unknown as { close: () => void }).close());
   $('aboutClose').addEventListener('click', () => ($('aboutDialog') as unknown as { close: () => void }).close());
+  for (const id of DIALOG_IDS) $(id).addEventListener('close', dialogClosed);
   diag.add('note', `panel started (${environment()})`);
   // A panel just started (opened or reloaded) is the one in use.
   claimActive();
