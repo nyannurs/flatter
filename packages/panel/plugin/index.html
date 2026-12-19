@@ -17,6 +17,10 @@
   .slider-row { display: flex; flex-direction: row; align-items: flex-end; margin-bottom: 2px; }
   .slider-row sp-slider { flex: 1 1 auto; width: auto; min-width: 0; margin: 0 6px 0 0; }
   .slider-row .num { flex: 0 0 46px; width: 46px; }
+  /* A label and a number field on one line (the counts in the hyphenation settings, 2026-12-19). */
+  .field-row { display: flex; flex-direction: row; align-items: center; justify-content: space-between; margin: 2px 0 4px; }
+  .field-row .num { flex: 0 0 46px; width: 46px; }
+  .field-sub { padding-left: 12px; }
   sp-picker { width: 100%; }
   sp-checkbox { display: flex; margin: 2px 0; }
   .row { display: flex; flex-direction: row; flex-wrap: wrap; align-items: flex-start; }
@@ -208,14 +212,13 @@
           <sp-menu-item value="normal">Normal</sp-menu-item>
         </sp-menu>
       </sp-picker>
-      <div class="slider-row"><sp-slider id="maxHyph" min="1" max="3" step="1" value="2" show-value="false"><sp-label slot="label">Hyphens in a row</sp-label></sp-slider><sp-textfield id="maxHyphField" class="num" size="s" aria-label="Hyphens in a row"></sp-textfield></div>
+      <!-- Counts are number fields, not sliders (designer, 2026-12-19); their ranges are FIELD_ONLY in main.ts. -->
+      <div class="field-row"><sp-label>Hyphens in a row</sp-label><sp-textfield id="maxHyphField" class="num" size="s" aria-label="Hyphens in a row"></sp-textfield></div>
       <!-- ADR-080: letters on each side of a hyphen (Detailtypografie: 4 and 4 in Flattersatz, 3 before as the emergency
            rule). Never below the hard floors 2 and 3. -->
       <sp-label class="caption">Letters at a hyphen</sp-label>
-      <div class="row">
-        <div class="slider-row"><sp-slider id="minBefore" min="2" max="5" step="1" value="3" show-value="false"><sp-label slot="label">Before</sp-label></sp-slider><sp-textfield id="minBeforeField" class="num" size="s" aria-label="Before"></sp-textfield></div>
-        <div class="slider-row"><sp-slider id="minAfter" min="3" max="5" step="1" value="4" show-value="false"><sp-label slot="label">After</sp-label></sp-slider><sp-textfield id="minAfterField" class="num" size="s" aria-label="After"></sp-textfield></div>
-      </div>
+      <div class="field-row field-sub"><sp-label>Before</sp-label><sp-textfield id="minBeforeField" class="num" size="s" aria-label="Letters before a hyphen"></sp-textfield></div>
+      <div class="field-row field-sub"><sp-label>After</sp-label><sp-textfield id="minAfterField" class="num" size="s" aria-label="Letters after a hyphen"></sp-textfield></div>
       <sp-checkbox id="emergencyHyph" checked>One fewer before if needed</sp-checkbox>
       <sp-checkbox id="sense" checked>Keep phrases together</sp-checkbox>
       <sp-slider id="senseBal" min="0" max="100" step="5" value="50"><sp-label slot="label">Shape ↔ Sense</sp-label></sp-slider>

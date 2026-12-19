@@ -72,7 +72,7 @@ const LOOSE_AHEAD = 40;
 
 const $ = (id: string): Any => document.getElementById(id);
 /** A slider's value: what was typed into its field when the slider cannot show it, else the slider's own. */
-const num = (id: string) => typed.get(id)?.value ?? Number($(id).value);
+const num = (id: string) => typed.get(id)?.value ?? FIELD_ONLY[id]?.value ?? Number($(id).value);
 const checked = (id: string) => !!$(id).checked;
 const picked = (id: string, fallback: string) => String($(id).value || fallback);
 
@@ -639,7 +639,7 @@ function deletePreset(confirmed = false): void {
 
 /** A stored value inside a slider's range (sp-slider keeps a value outside it, and reads it back). */
 function clampSlider(id: string, value: number): number {
-  const el = $(id);
+  const el = FIELD_ONLY[id] ?? $(id);
   const min = Number(el.min);
   const max = Number(el.max);
   return Math.min(Number.isFinite(max) ? max : value, Math.max(Number.isFinite(min) ? min : value, value));
@@ -649,7 +649,17 @@ function clampSlider(id: string, value: number): number {
 // Every slider with a value has a field: a typed value inside the slider's range is taken as it is (also between the
 // slider's steps); outside it, the nearest end. Advanced settings (flyout menu) can allow values past the slider's ends.
 
-/** The sliders with a number field (Shape ↔ Sense shows no number, designer 2026-12-07). */
+/**
+ * Counts set by a number field alone, without a slider (designer, 2026-12-19: sliders made no sense for them), with the
+ * range a slider would have and the value (defaults as the sliders had them). num and setSlider treat them like sliders.
+ */
+const FIELD_ONLY: Record<string, { min: number; max: number; value: number }> = {
+  maxHyph: { min: 1, max: 3, value: 2 },
+  minBefore: { min: 2, max: 5, value: 3 },
+  minAfter: { min: 3, max: 5, value: 4 },
+};
+
+/** The sliders with a number field (Shape ↔ Sense shows no number, designer 2026-12-07), and the counts. */
 const FIELD_SLIDERS = ['trackMax', 'wordMin', 'wordMax', 'glyphMax', 'edges', 'zone', 'band', 'maxHyph', 'minBefore', 'minAfter'];
 /** Limits past which a value means nothing, kept with the override too: word spaces narrow up to 100 % and widen from it,
  * the slider mixes run 0–100, counts are whole numbers, depths and ranges are more than nothing. The hyphenation floors
@@ -697,6 +707,11 @@ function sliderValue(id: string, value: number): number {
 function setSlider(id: string, value: number): void {
   if (!Number.isFinite(value)) return;
   const v = sliderValue(id, value);
+  const only = FIELD_ONLY[id];
+  if (only) {
+    only.value = v;
+    return;
+  }
   const el = $(id);
   el.value = clampSlider(id, v);
   const shown = Number(el.value);
@@ -717,7 +732,7 @@ function showFields(): void {
   for (const id of FIELD_SLIDERS) {
     const field = $(`${id}Field`);
     if (!field) continue;
-    field.disabled = !!$(id).disabled;
+    field.disabled = !!$(id)?.disabled;
     if (editing.has(id)) continue;
     const text = String(Math.round(num(id) * 100) / 100);
     if (String(field.value ?? '') !== text) field.value = text;
@@ -2126,7 +2141,7 @@ function diagnosticsText(): string {
  * Window sizes for the dialogs (2026-12-09): InDesign does not size a dialog's window by its content, so the
  * hyphenation settings were cut off at the bottom. UXP's own call takes the size and lets the window be made taller.
  */
-const DIALOG_SIZES: Record<string, { width: number; height: number }> = { hyphDialog: { width: 310, height: 680 } };
+const DIALOG_SIZES: Record<string, { width: number; height: number }> = { hyphDialog: { width: 310, height: 650 } };
 
 const DIALOG_IDS = ['hyphDialog', 'aboutDialog'];
 
@@ -2233,7 +2248,7 @@ function init(): void {
   // Sliders set the text when they are let go (2026-12-05); while one moves only its label follows. Setting the text on
   // every move kept the panel busy for most of a drag, and a release that arrived meanwhile could be lost: the slider
   // then stayed stuck as if still held (designer's 184-page document), and the next click only ended that drag.
-  for (const id of ['zone', 'band', 'maxHyph', 'minBefore', 'minAfter', 'senseBal', 'trackMax', 'wordMin', 'wordMax', 'glyphMax', 'edges']) {
+  for (const id of ['zone', 'band', 'senseBal', 'trackMax', 'wordMin', 'wordMax', 'glyphMax', 'edges']) {
     $(id).addEventListener('input', () => {
       // The slider moved away from a typed value it could not show: from now on it is the slider's own.
       const t = typed.get(id);
@@ -2434,7 +2449,7 @@ function init(): void {
           status: String($('status').textContent),
           trackingOn: trackingOn(),
           override: overrideClamps(),
-          fields: Object.fromEntries(FIELD_SLIDERS.map((id) => [id, { field: String($(`${id}Field`).value ?? ''), slider: Number($(id).value), value: num(id), disabled: !!$(`${id}Field`).disabled }])),
+          fields: Object.fromEntries(FIELD_SLIDERS.map((id) => [id, { field: String($(`${id}Field`).value ?? ''), slider: Number($(id)?.value ?? NaN), value: num(id), disabled: !!$(`${id}Field`).disabled }])),
         };
       },
       setTarget: (story: Any) => {
