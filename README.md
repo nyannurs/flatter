@@ -4,8 +4,6 @@
 
 Flatter is an InDesign plugin for ragged text (Flattersatz). It sets a strict long, short, long, short rhythm (**Aesthetic**) or a calm rag for reading (**Functional**), chooses every line break, hyphenates carefully, keeps phrases together and can put every line end exactly on its edge. You can keep editing afterwards: Flatter sets the paragraphs you typed in again. Left- and right-aligned text, German and English.
 
-Version 1.0.6 · InDesign 2024 or newer · Mac and Windows
-
 ## AI Disclaimer
 
 This plugin was built by iterating with Claude Code. I did not write a single line of code.

@@ -1,6 +1,5 @@
 // Builds the release panel and packages it as an installable .ccx (a zip with manifest.json at its root).
 //   npm run package      → dist/Flatter-<version>.ccx, the one file to upload to the GitHub release
-//   npm run package -- --prerelease   → the same, for a GitHub pre-release: no check that the README names the version.
 // Install by double-clicking the .ccx (Creative Cloud asks to confirm), or with Adobe's installer:
 //   "/Library/Application Support/Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent" --install dist/Flatter-<version>.ccx
 import { execFileSync } from 'node:child_process';
@@ -20,11 +19,6 @@ if (existsSync(out) && !process.argv.includes('--force')) {
 }
 
 const prerelease = process.argv.includes('--prerelease');
-// The README's version line is typed by hand: a release whose README still names the old version is refused.
-if (!prerelease && !readFileSync(resolve(root, 'README.md'), 'utf8').includes(`Version ${manifest.version} `)) {
-  console.error(`README.md does not say "Version ${manifest.version}": update its version line first.`);
-  process.exit(1);
-}
 
 rmSync(stage, { recursive: true, force: true });
 mkdirSync(stage, { recursive: true });
