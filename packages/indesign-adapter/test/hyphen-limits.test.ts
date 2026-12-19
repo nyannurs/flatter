@@ -12,7 +12,7 @@ describe('letters before and after a hyphen', () => {
     expect(hyphenLimits({ minBefore: 4, minAfter: 4, emergencyHyphens: true })).toEqual({ before: 4, after: 4, floor: 3, minWord: 7 });
     expect(hyphenLimits({ minBefore: 2, emergencyHyphens: true }).floor).toBe(2);
     expect(hyphenLimits({ minBefore: 1, minAfter: 1 })).toEqual({ before: 2, after: 3, floor: 2, minWord: 6 });
-    expect(hyphenLimits({ minBefore: Number.NaN, minAfter: 9 })).toEqual({ before: 2, after: 6, floor: 2, minWord: 8 });
+    expect(hyphenLimits({ minBefore: Number.NaN, minAfter: 9 })).toEqual({ before: 2, after: 9, floor: 2, minWord: 11 });
   });
 
   const de = createHyphenator({ language: 'de' });

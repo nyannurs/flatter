@@ -72,7 +72,8 @@ const BENCH_IDLE_MS = 30000;
 const LOOSE_AHEAD = 40;
 
 const $ = (id: string): Any => document.getElementById(id);
-const num = (id: string) => Number($(id).value);
+/** A slider's value: what was typed into its field when the slider cannot show it, else the slider's own. */
+const num = (id: string) => typed.get(id)?.value ?? Number($(id).value);
 const checked = (id: string) => !!$(id).checked;
 const picked = (id: string, fallback: string) => String($(id).value || fallback);
 
@@ -256,40 +257,38 @@ function settingsToUI(s: ApplySettings): void {
   // size (a 28 em measure when none is known), to the slider's 0.1 em steps. Flatter styles are converted once at start.
   const measureEm = state.em ? state.em.measure / state.em.size : DEFAULT_MEASURE_EM;
   const zoneEm = s.zoneEm ?? (s.zoneShare !== undefined ? toEm(s.zoneShare * measureEm) : undefined);
-  if (zoneEm !== undefined) $('zone').value = zoneEm;
+  if (zoneEm !== undefined) setSlider('zone', zoneEm);
   // Records and styles saved before 2026-12-09 have a depth in em and keep it (ADR-078).
   $('zoneAuto').checked = s.zoneAuto === true;
   const bandEm = s.bandEm ?? (s.bandShare !== undefined && zoneEm !== undefined ? toEm(s.bandShare * zoneEm) : undefined);
-  if (bandEm !== undefined) $('band').value = bandEm;
+  if (bandEm !== undefined) setSlider('band', bandEm);
   if (s.phase) pick('phase', s.phase);
   if (s.mode) pick('mode', s.mode);
   if (s.hyphenation) pick('hyphenation', s.hyphenation);
-  if (s.maxConsecutiveHyphens) $('maxHyph').value = s.maxConsecutiveHyphens;
+  if (s.maxConsecutiveHyphens) setSlider('maxHyph', s.maxConsecutiveHyphens);
   // Records and styles saved before 2026-12-09 were set with 2 and 3 letters and no emergency rule (ADR-080).
-  $('minBefore').value = s.minBefore ?? 2;
-  $('minAfter').value = s.minAfter ?? 3;
+  setSlider('minBefore', s.minBefore ?? 2);
+  setSlider('minAfter', s.minAfter ?? 3);
   $('emergencyHyph').checked = s.emergencyHyphens === true;
   if (s.sense !== undefined) $('sense').checked = s.sense;
-  $('senseBal').value = (s.senseBalance ?? 0.5) * 100;
+  setSlider('senseBal', (s.senseBalance ?? 0.5) * 100);
   if (s.continuous !== undefined) $('continuous').checked = s.continuous;
   state.style = s.style ?? 'aesthetic';
   if (!s.tracking?.enabled) {
     // Set without Laufweite (ADR-073): every limit at zero.
-    $('trackMax').value = 0;
-    $('wordMin').value = 100;
-    $('wordMax').value = 100;
-    $('glyphMax').value = 0;
+    breaksOnly();
   }
-  // Older records and styles may carry limits beyond today's slider ranges (ADR-072): the slider shows its nearest value.
-  if (s.tracking?.enabled && s.tracking.max !== undefined) $('trackMax').value = clampSlider('trackMax', s.tracking.max);
+  // Older records and styles may carry limits beyond today's slider ranges (ADR-072): the slider shows its nearest value,
+  // unless Advanced settings allows values past the limits (setSlider).
+  if (s.tracking?.enabled && s.tracking.max !== undefined) setSlider('trackMax', s.tracking.max);
   // As in InDesign's Justification settings: minimum and maximum word spacing in percent (2026-12-03). Presets saved
   // before have one share for both directions.
-  if (s.tracking?.enabled && s.wordSpaceShare !== undefined) $('wordMax').value = clampSlider('wordMax', Math.round(100 + s.wordSpaceShare * 100));
-  if (s.tracking?.enabled && (s.wordSpaceShare !== undefined || s.wordSpaceMinShare !== undefined)) $('wordMin').value = clampSlider('wordMin', Math.round(100 - (s.wordSpaceMinShare ?? s.wordSpaceShare ?? 0.1) * 100));
-  if (s.tracking?.enabled) $('glyphMax').value = clampSlider('glyphMax', s.tracking.glyphScaleMax ?? 0);
+  if (s.tracking?.enabled && s.wordSpaceShare !== undefined) setSlider('wordMax', Math.round(100 + s.wordSpaceShare * 100));
+  if (s.tracking?.enabled && (s.wordSpaceShare !== undefined || s.wordSpaceMinShare !== undefined)) setSlider('wordMin', Math.round(100 - (s.wordSpaceMinShare ?? s.wordSpaceShare ?? 0.1) * 100));
+  if (s.tracking?.enabled) setSlider('glyphMax', s.tracking.glyphScaleMax ?? 0);
   // A record with Laufweite but without the setting was set before the slider existed, with every line on its edge. A
   // record set with every limit at zero stores none: the slider keeps its place (audit 2026-12-09: it jumped to Exact).
-  if (s.tracking?.enabled) $('edges').value = Math.round((s.exactEdges ?? 1) * 100);
+  if (s.tracking?.enabled) setSlider('edges', Math.round((s.exactEdges ?? 1) * 100));
   $('ruleRepeat').checked = s.lineRules?.repeatedStarts ?? true;
   $('ruleDash').checked = s.lineRules?.dashStarts ?? true;
   syncLabels();
@@ -484,8 +483,9 @@ function syncLabels(): void {
   if (auto && state.em && state.em.size > 0) {
     const measureEm = state.em.measure / state.em.size;
     // About two characters per em of measure, for the narrow-column rule (the adapter counts the real text).
-    $('zone').value = Math.max(1, Math.min(12, toEm(autoZone(state.em.measure, measureEm * 2) / state.em.size)));
+    setSlider('zone', Math.max(1, Math.min(12, toEm(autoZone(state.em.measure, measureEm * 2) / state.em.size))));
   }
+  showFields();
 }
 
 /** The target story's measure and type size, for the rag depth in ems (a few reads when the story changes). */
@@ -656,6 +656,120 @@ function clampSlider(id: string, value: number): number {
   const min = Number(el.min);
   const max = Number(el.max);
   return Math.min(Number.isFinite(max) ? max : value, Math.max(Number.isFinite(min) ? min : value, value));
+}
+
+// --- Number fields beside the sliders (designer, 2026-12-19) ----------------------------------------------------------
+// Every slider with a value has a field: a typed value inside the slider's range is taken as it is (also between the
+// slider's steps); outside it, the nearest end. Advanced settings (flyout menu) can allow values past the slider's ends.
+
+/** The sliders with a number field (Shape ↔ Sense shows no number, designer 2026-12-07). */
+const FIELD_SLIDERS = ['trackMax', 'wordMin', 'wordMax', 'glyphMax', 'edges', 'zone', 'band', 'maxHyph', 'minBefore', 'minAfter'];
+/** Limits past which a value means nothing, kept with the override too: word spaces narrow up to 100 % and widen from it,
+ * the slider mixes run 0–100, counts are whole numbers, depths and ranges are more than nothing. The hyphenation floors
+ * (2 letters before, 3 after) are the adapter's (hyphenLimits). */
+const FIELD_LIMITS: Record<string, { min?: number; max?: number; whole?: boolean }> = {
+  trackMax: { min: 0 },
+  wordMin: { min: 0, max: 100 },
+  wordMax: { min: 100 },
+  glyphMax: { min: 0 },
+  edges: { min: 0, max: 100 },
+  senseBal: { min: 0, max: 100 },
+  zone: { min: 0.1 },
+  band: { min: 0.1 },
+  maxHyph: { min: 1, whole: true },
+  minBefore: { min: 2, whole: true },
+  minAfter: { min: 3, whole: true },
+};
+/** A value the slider cannot show (between its steps, or past its ends), with where the slider was put for it: moving the
+ * slider away from there drops it. */
+const typed = new Map<string, { value: number; shown: number }>();
+/** Fields being typed into: not overwritten until the value is taken (Return or leaving the field). */
+const editing = new Set<string>();
+const ADVANCED_KEY = 'flatter-advanced';
+
+/** Advanced settings: values past the sliders' ends allowed (kept on this computer). */
+function overrideClamps(): boolean {
+  try {
+    return JSON.parse(localStorage.getItem(ADVANCED_KEY) ?? 'null')?.overrideClamps === true;
+  } catch {
+    return false;
+  }
+}
+
+/** A value as the slider takes it: inside its range (unless the override allows more), inside its meaningful limits. */
+function sliderValue(id: string, value: number): number {
+  const lim = FIELD_LIMITS[id] ?? {};
+  let v = lim.whole ? Math.round(value) : value;
+  if (!overrideClamps()) v = clampSlider(id, v);
+  if (lim.min !== undefined) v = Math.max(lim.min, v);
+  if (lim.max !== undefined) v = Math.min(lim.max, v);
+  return v;
+}
+
+/** Put a slider at a value; one it cannot show is kept beside it (num reads it). */
+function setSlider(id: string, value: number): void {
+  if (!Number.isFinite(value)) return;
+  const v = sliderValue(id, value);
+  const el = $(id);
+  el.value = clampSlider(id, v);
+  const shown = Number(el.value);
+  if (shown === v) typed.delete(id);
+  else typed.set(id, { value: v, shown });
+}
+
+/** Laufweite off (ADR-073): every limit at zero. */
+function breaksOnly(): void {
+  setSlider('trackMax', 0);
+  setSlider('wordMin', 100);
+  setSlider('wordMax', 100);
+  setSlider('glyphMax', 0);
+}
+
+/** The fields show their sliders' values, and are greyed out with them. */
+function showFields(): void {
+  for (const id of FIELD_SLIDERS) {
+    const field = $(`${id}Field`);
+    if (!field) continue;
+    field.disabled = !!$(id).disabled;
+    if (editing.has(id)) continue;
+    const text = String(Math.round(num(id) * 100) / 100);
+    if (String(field.value ?? '') !== text) field.value = text;
+  }
+}
+
+/** Take what was typed into a slider's field (Return or leaving it). Commas count as decimal points; nonsense is ignored. */
+function commitField(id: string): void {
+  editing.delete(id);
+  const raw = String($(`${id}Field`).value ?? '')
+    .replace(/[%±\s]/g, '')
+    .replace(',', '.');
+  const value = Number(raw);
+  const before = num(id);
+  if (raw !== '' && Number.isFinite(value)) setSlider(id, value);
+  syncLabels();
+  if (num(id) === before) return;
+  diag.add('action', `typed ${id} = ${num(id)}`);
+  if (['trackMax', 'wordMin', 'wordMax', 'glyphMax'].includes(id)) showEstimate(workingStory());
+  onInput();
+}
+
+/** The Advanced settings checkbox: switched off, every value past a slider's end goes back to that end. */
+function setOverrideClamps(on: boolean): void {
+  try {
+    localStorage.setItem(ADVANCED_KEY, JSON.stringify({ overrideClamps: on }));
+  } catch {
+    /* kept for this session by the checkbox only */
+  }
+  diag.add('note', `values beyond the slider limits ${on ? 'allowed' : 'not allowed'}`);
+  if (on) return;
+  let changed = false;
+  for (const id of [...typed.keys()]) {
+    const before = num(id);
+    setSlider(id, before);
+    if (num(id) !== before) changed = true;
+  }
+  syncLabels();
+  if (changed) onInput();
 }
 
 function setStatus(text: string, kind: 'ok' | 'bad' | 'err' | '' = '', meta = '', details = ''): void {
@@ -1140,7 +1254,7 @@ function showProgress(label: string, fraction: number, done: string, left: strin
 /** While the whole story is set, no setting can change: what is written is what the panel shows afterwards. */
 function lockPanel(locked: boolean): void {
   $('settings').className = locked ? 'locked' : '';
-  for (const el of Array.from(document.querySelectorAll('#settings sp-slider, #settings sp-picker, #settings sp-checkbox, #settings sp-action-button') as ArrayLike<Any>)) el.disabled = locked;
+  for (const el of Array.from(document.querySelectorAll('#settings sp-slider, #settings .num, #settings sp-picker, #settings sp-checkbox, #settings sp-action-button') as ArrayLike<Any>)) el.disabled = locked;
   $('preview').disabled = locked;
   $('applyWhole').disabled = locked;
   $('remove').disabled = locked;
@@ -2025,7 +2139,7 @@ function diagnosticsText(): string {
  * Window sizes for the dialogs (2026-12-09): InDesign does not size a dialog's window by its content, so the
  * hyphenation settings were cut off at the bottom. UXP's own call takes the size and lets the window be made taller.
  */
-const DIALOG_SIZES: Record<string, { width: number; height: number }> = { hyphDialog: { width: 310, height: 500 } };
+const DIALOG_SIZES: Record<string, { width: number; height: number }> = { hyphDialog: { width: 310, height: 580 } };
 
 const DIALOG_IDS = ['hyphDialog', 'aboutDialog'];
 
@@ -2056,9 +2170,25 @@ function openDialog(id: string, what: string): void {
   }
 }
 
-/** The hyphenation settings dialog. */
+/** The hyphenation settings dialog (with the Advanced section at its foot). */
 function openHyphenationSettings(): void {
+  $('overrideClamps').checked = overrideClamps();
   openDialog('hyphDialog', 'hyphenation settings');
+}
+
+/** Advanced settings (designer, 2026-12-19): the Advanced section of the same settings window, scrolled into view. */
+function openAdvanced(): void {
+  $('overrideClamps').checked = overrideClamps();
+  openDialog('hyphDialog', 'hyphenation settings');
+  later(() => {
+    try {
+      const body = $('hyphDialog').querySelector('.dialog-body');
+      if (body) body.scrollTop = body.scrollHeight;
+      $('advSection').scrollIntoView?.();
+    } catch {
+      /* the window shows the section anyway when it is tall enough */
+    }
+  }, 150);
 }
 
 /** About Flatter: the version and who built it (designer, 2026-12-07). */
@@ -2132,9 +2262,29 @@ function init(): void {
   // every move kept the panel busy for most of a drag, and a release that arrived meanwhile could be lost: the slider
   // then stayed stuck as if still held (designer's 184-page document), and the next click only ended that drag.
   for (const id of ['zone', 'band', 'maxHyph', 'minBefore', 'minAfter', 'senseBal', 'trackMax', 'wordMin', 'wordMax', 'glyphMax', 'edges']) {
-    $(id).addEventListener('input', syncLabels);
+    $(id).addEventListener('input', () => {
+      // The slider moved away from a typed value it could not show: from now on it is the slider's own.
+      const t = typed.get(id);
+      if (t && Number($(id).value) !== t.shown) typed.delete(id);
+      syncLabels();
+    });
     $(id).addEventListener('change', onInput);
   }
+  for (const id of FIELD_SLIDERS) {
+    const field = $(`${id}Field`);
+    field.addEventListener('input', () => editing.add(id));
+    field.addEventListener('change', () => commitField(id));
+    field.addEventListener('blur', () => editing.has(id) && commitField(id));
+    field.addEventListener('keydown', (e: Any) => {
+      if (e.key === 'Enter') commitField(id);
+      else if (e.key === 'Escape') {
+        editing.delete(id);
+        showFields();
+      }
+    });
+  }
+  $('overrideClamps').checked = overrideClamps();
+  $('overrideClamps').addEventListener('change', () => setOverrideClamps(checked('overrideClamps')));
   for (const id of ['phase', 'mode', 'hyphenation', 'sense', 'continuous', 'ruleRepeat', 'ruleDash', 'emergencyHyph']) $(id).addEventListener('change', onInput);
   $('zoneAuto').addEventListener('change', () => {
     syncLabels();
@@ -2254,22 +2404,27 @@ function init(): void {
       applyWhole,
       ui: (cmd: Any) => {
         if (cmd.zoneAuto !== undefined) $('zoneAuto').checked = !!cmd.zoneAuto;
-        if (cmd.glyph !== undefined) $('glyphMax').value = Number(cmd.glyph);
-        if (cmd.edges !== undefined) $('edges').value = Number(cmd.edges);
+        if (cmd.glyph !== undefined) setSlider('glyphMax', Number(cmd.glyph));
+        if (cmd.edges !== undefined) setSlider('edges', Number(cmd.edges));
         // tracking: false puts every limit at zero (breaks only); true restores the defaults (ADR-073).
-        if (cmd.tracking === false) {
-          $('trackMax').value = 0;
-          $('wordMin').value = 100;
-          $('wordMax').value = 100;
-          $('glyphMax').value = 0;
-        } else if (cmd.tracking === true) {
-          $('trackMax').value = 5;
-          $('wordMin').value = 90;
-          $('wordMax').value = 110;
+        if (cmd.tracking === false) breaksOnly();
+        else if (cmd.tracking === true) {
+          setSlider('trackMax', 5);
+          setSlider('wordMin', 90);
+          setSlider('wordMax', 110);
         }
         if (cmd.dash !== undefined) $('ruleDash').checked = !!cmd.dash;
-        if (cmd.minBefore !== undefined) $('minBefore').value = Number(cmd.minBefore);
-        if (cmd.minAfter !== undefined) $('minAfter').value = Number(cmd.minAfter);
+        if (cmd.minBefore !== undefined) setSlider('minBefore', Number(cmd.minBefore));
+        if (cmd.minAfter !== undefined) setSlider('minAfter', Number(cmd.minAfter));
+        // Advanced settings and the number fields (2026-12-19): override = the checkbox, type = { slider id: text }.
+        if (cmd.override !== undefined) {
+          $('overrideClamps').checked = !!cmd.override;
+          setOverrideClamps(!!cmd.override);
+        }
+        for (const [id, text] of Object.entries((cmd.type ?? {}) as Record<string, string>)) {
+          $(`${id}Field`).value = String(text);
+          commitField(id);
+        }
         if (cmd.emergency !== undefined) $('emergencyHyph').checked = !!cmd.emergency;
         if (cmd.hyphDialog) {
           openHyphenationSettings();
@@ -2283,6 +2438,15 @@ function init(): void {
           }
         }
         if (cmd.aboutDialog) openAbout();
+        if (cmd.advDialog) {
+          openAdvanced();
+          if (cmd.peek) {
+            setTimeout(() => {
+              devDialogLayout = { dialog: box('hyphDialog'), override: box('overrideClamps'), done: box('hyphClose') };
+              ($('hyphDialog') as unknown as { close: () => void }).close();
+            }, 800);
+          }
+        }
         if (cmd.save) {
           $('presetName').value = String(cmd.save);
           savePreset();
@@ -2310,6 +2474,8 @@ function init(): void {
           deleteDisabled: !!$('presetDelete').disabled,
           status: String($('status').textContent),
           trackingOn: trackingOn(),
+          override: overrideClamps(),
+          fields: Object.fromEntries(FIELD_SLIDERS.map((id) => [id, { field: String($(`${id}Field`).value ?? ''), slider: Number($(id).value), value: num(id), disabled: !!$(`${id}Field`).disabled }])),
         };
       },
       setTarget: (story: Any) => {
@@ -2323,7 +2489,7 @@ function init(): void {
         // A depth in em means the slider, not the column width (ADR-078).
         $('zoneAuto').checked = false;
         syncLabels();
-        $('zone').value = zone;
+        setSlider('zone', zone);
         onInput();
       },
       tickInfo: () => ({ lastTickMs: state.lastTickMs, report: String($('report').innerHTML), status: String($('status').textContent), meta: String($('meta').textContent) }),
@@ -2346,10 +2512,12 @@ try {
         // The panel's flyout menu (≡): the hyphenation settings live in a dialog (designer, 2026-12-07).
         menuItems: [
           { id: 'hyphSettings', label: 'Flatter hyphenation settings…' },
+          { id: 'advanced', label: 'Advanced settings…' },
           { id: 'about', label: 'About Flatter' },
         ],
         invokeMenu(id: string) {
           if (id === 'hyphSettings') openHyphenationSettings();
+          else if (id === 'advanced') openAdvanced();
           else if (id === 'about') openAbout();
         },
       },

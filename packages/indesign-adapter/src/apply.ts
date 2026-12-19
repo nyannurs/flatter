@@ -480,9 +480,10 @@ export function lineMeasuresFor(data: ParagraphData, slots: readonly LineSlot[])
   return out.every((m) => Math.abs(m - data.measure) < 0.01) ? undefined : out;
 }
 
-/** Letters before and after a hyphen (ADR-080): never below the hard floors 2 and 3 (plan §5.3). */
+/** Letters before and after a hyphen (ADR-080): never below the hard floors 2 and 3 (plan §5.3). No upper limit: the
+ * panel's sliders end at 5, Advanced settings can allow more (2026-12-19). */
 export function hyphenLimits(settings: Pick<ApplySettings, 'minBefore' | 'minAfter' | 'emergencyHyphens'>): { before: number; after: number; floor: number; minWord: number } {
-  const clamp = (v: number | undefined, lo: number, d: number) => Math.min(6, Math.max(lo, Math.round(Number.isFinite(v) ? v! : d)));
+  const clamp = (v: number | undefined, lo: number, d: number) => Math.max(lo, Math.round(Number.isFinite(v) ? v! : d));
   const before = clamp(settings.minBefore, 2, 2);
   const after = clamp(settings.minAfter, 3, 3);
   // The emergency rule takes one letter off the front, never below the floor of 2.
