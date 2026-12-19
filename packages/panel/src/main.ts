@@ -2126,7 +2126,7 @@ function diagnosticsText(): string {
  * Window sizes for the dialogs (2026-12-09): InDesign does not size a dialog's window by its content, so the
  * hyphenation settings were cut off at the bottom. UXP's own call takes the size and lets the window be made taller.
  */
-const DIALOG_SIZES: Record<string, { width: number; height: number }> = { hyphDialog: { width: 310, height: 580 } };
+const DIALOG_SIZES: Record<string, { width: number; height: number }> = { hyphDialog: { width: 310, height: 680 } };
 
 const DIALOG_IDS = ['hyphDialog', 'aboutDialog'];
 
@@ -2157,25 +2157,10 @@ function openDialog(id: string, what: string): void {
   }
 }
 
-/** The hyphenation settings dialog (with the Advanced section at its foot). */
+/** The hyphenation settings dialog (with the Advanced section at its foot, ADR-084). */
 function openHyphenationSettings(): void {
   $('overrideClamps').checked = overrideClamps();
   openDialog('hyphDialog', 'hyphenation settings');
-}
-
-/** Advanced settings (designer, 2026-12-19): the Advanced section of the same settings window, scrolled into view. */
-function openAdvanced(): void {
-  $('overrideClamps').checked = overrideClamps();
-  openDialog('hyphDialog', 'hyphenation settings');
-  later(() => {
-    try {
-      const body = $('hyphDialog').querySelector('.dialog-body');
-      if (body) body.scrollTop = body.scrollHeight;
-      $('advSection').scrollIntoView?.();
-    } catch {
-      /* the window shows the section anyway when it is tall enough */
-    }
-  }, 150);
 }
 
 /** About Flatter: the version and who built it (designer, 2026-12-07). */
@@ -2414,21 +2399,13 @@ function init(): void {
           // again (2026-12-09: a dialog left open stalled the next dev command until the designer closed it).
           if (cmd.peek) {
             setTimeout(() => {
-              devDialogLayout = { dialog: box('hyphDialog'), emergency: box('emergencyHyph'), dash: box('ruleDash'), done: box('hyphClose') };
+              const body = $('hyphDialog').querySelector('.dialog-body') as Any;
+              devDialogLayout = { dialog: box('hyphDialog'), emergency: box('emergencyHyph'), dash: box('ruleDash'), done: box('hyphClose'), override: box('overrideClamps'), content: body?.scrollHeight, view: body?.clientHeight, window: window.innerHeight };
               ($('hyphDialog') as unknown as { close: () => void }).close();
             }, 800);
           }
         }
         if (cmd.aboutDialog) openAbout();
-        if (cmd.advDialog) {
-          openAdvanced();
-          if (cmd.peek) {
-            setTimeout(() => {
-              devDialogLayout = { dialog: box('hyphDialog'), override: box('overrideClamps'), done: box('hyphClose') };
-              ($('hyphDialog') as unknown as { close: () => void }).close();
-            }, 800);
-          }
-        }
         if (cmd.save) {
           $('presetName').value = String(cmd.save);
           savePreset();
@@ -2491,12 +2468,10 @@ try {
         // The panel's flyout menu (≡): the hyphenation settings live in a dialog (designer, 2026-12-07).
         menuItems: [
           { id: 'hyphSettings', label: 'Flatter hyphenation settings…' },
-          { id: 'advanced', label: 'Advanced settings…' },
           { id: 'about', label: 'About Flatter' },
         ],
         invokeMenu(id: string) {
           if (id === 'hyphSettings') openHyphenationSettings();
-          else if (id === 'advanced') openAdvanced();
           else if (id === 'about') openAbout();
         },
       },

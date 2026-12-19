@@ -45,10 +45,6 @@ Every action is one Cmd+Z. After typing, one Cmd+Z takes back the typing and the
 - **Rhythm starts** (Auto by default), **Strict / Soft**, **Rhythm across paragraphs**.
 - **Flatter hyphenation settings** (panel menu ≡): **Safe** or **Normal** divisions, **Hyphens in a row** (1–3), **Letters before / after a hyphen** (3 and 4 by default; one letter fewer before only when nothing else fits), **Keep phrases together** with **Shape ↔ Sense**, **No repeated first words**, **No dash at line start**.
 
-Flatter hyphenates each word by its InDesign dictionary language. Its own rules cover German and English; other languages use InDesign's hyphenation.
-
-Your document gets no helper frames or layers. Flatter measures in a hidden document of its own and writes only line breaks, hyphens and spacing.
-
 ## After Apply to whole story
 
 The story is **frozen**: its breaks are fixed in the text and look the same on every computer, with or without Flatter. Flatter never changes your words; its breaks carry the condition "Flatter frozen" and can always be taken out.
